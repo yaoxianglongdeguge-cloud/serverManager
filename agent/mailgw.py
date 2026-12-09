@@ -21,6 +21,7 @@ import imaplib
 import json
 import os
 import random
+import re
 import smtplib
 import ssl
 import sys
@@ -36,6 +37,8 @@ IMAP_PORT = int(os.environ.get("SM_MAIL_IMAP_PORT", "993"))
 SMTP_HOST = os.environ.get("SM_MAIL_SMTP_HOST", "smtp.qq.com")
 SMTP_PORT = int(os.environ.get("SM_MAIL_SMTP_PORT", "465"))
 TAG = os.environ.get("SM_MAIL_TAG", "[SM]")
+# 兼容全角/中文括号与大小写：[SM] ［SM］ 【SM】 [sm]
+TAG_RE = re.compile(r"^\s*[\[［【]\s*SM\s*[\]］】]\s*", re.IGNORECASE)
 ALLOWED = {a.strip().lower() for a in os.environ.get("SM_MAIL_ALLOWED", ADDR).split(",") if a.strip()}
 POLL_SEC = int(os.environ.get("SM_MAIL_POLL_SEC", "10"))
 TASK_TIMEOUT = int(os.environ.get("SM_MAIL_TASK_TIMEOUT", "600"))
@@ -161,7 +164,7 @@ def format_reply(result):
     return text
 
 
-def handle_one(msg) -> bool:
+def handle_one(msg, state) -> bool:
     """返回 True 表示这是任务邮件（应标记已读）；False 表示跳过且保持未读。"""
     msgid = (msg.get("Message-ID") or "").strip()
     subject = decode_subject(msg.get("Subject"))
@@ -176,14 +179,15 @@ def handle_one(msg) -> bool:
             or subject.strip().startswith("回复：")):
         log({"kind": "skip", "reason": "reply_subject", "subject": subject[:60]})
         return False
-    if not subject.strip().upper().startswith(TAG.upper()):
+    m = TAG_RE.match(subject or "")
+    if not m:
         log({"kind": "skip", "reason": "no_tag", "subject": subject[:60], "from": from_addr})
         return False
     if from_addr not in ALLOWED:
         log({"kind": "denied", "reason": "sender_not_allowed", "from": from_addr})
         return False
 
-    task = subject.strip()[len(TAG):].strip()
+    task = subject[m.end():].strip()
     body = extract_body(msg)
     if body:
         task = (task + "\n\n" + body).strip()
@@ -203,9 +207,8 @@ def handle_one(msg) -> bool:
     except Exception as e:
         log({"kind": "reply_error", "error": str(e), "task_id": task_id})
     if msgid:
-        st = load_state()
-        st["processed"].append(msgid)
-        save_state(st)
+        state["processed"].append(msgid)
+        save_state(state)
     return True
 
 
@@ -231,19 +234,20 @@ def main():
             conn = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, timeout=30)
             conn.login(ADDR, AUTHCODE)
             conn.select("INBOX")
-            typ, data = conn.uid("SEARCH", "UNSEEN")
-            uids = [int(u) for u in (data[0].split() if data and data[0] else [])]
             if first_run:
-                log({"kind": "init", "unseen": len(uids)})
+                log({"kind": "init", "last_uid": int(state.get("last_uid", 0))})
                 first_run = False
             last_uid = int(state.get("last_uid", 0))
-            new_uids = [u for u in uids if u > last_uid]
-            for uid in new_uids:
+            # 按 UID 增量扫描“所有新邮件”（不依赖 UNSEEN：客户端可能先把它标记成已读）
+            typ, data = conn.uid("SEARCH", "UID", f"{last_uid + 1}:*")
+            uids = [int(u) for u in (data[0].split() if data and data[0] else [])]
+            uids = [u for u in uids if u > last_uid]
+            for uid in uids:
                 msg = fetch_uid_rfc822(conn, uid)
                 if msg is None:
                     continue
                 try:
-                    is_task = handle_one(msg)
+                    is_task = handle_one(msg, state)
                 except Exception:
                     log({"kind": "handle_error", "uid": uid,
                          "trace": traceback.format_exc()[-1200:]})
