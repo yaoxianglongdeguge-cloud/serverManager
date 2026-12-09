@@ -39,12 +39,13 @@ class MainActivity : Activity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
+            // 关键：false = 布局宽度强制等于 WebView 宽度（按手机屏幕排版），避免桌面宽度渲染导致内容出屏
+            useWideViewPort = false
+            loadWithOverviewMode = false
             setSupportZoom(false)
             builtInZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         web.setBackgroundColor(0xFF0F172A.toInt())
