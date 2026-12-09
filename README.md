@@ -210,3 +210,22 @@ App 输入框左侧的「标准 / 完全权限」按钮可切换，任务会路�
 | `sm-console` | smweb | 消息服务（TLS 5180，MySQL，SSE） |
 | `sm-tunnel` | mryao | 反向隧道（云 8443 → Debian 5180） |
 | `sm-mailgw` | smgw | 邮件通道（备用） |
+
+## 网络策略：读白名单（2026-12-09 调整）
+
+管家的 shell/进程树现在可以**访问一批只读用途的目的地**，其余外网一律丢包：
+
+| 允许 | 说明 |
+|---|---|
+| DNS（53） | 域名解析 |
+| `/etc/serverManager/egress-allowlist.conf` 中的域名 | 固定列表：Debian/Ubuntu 软件源、PyPI、npm、GitHub/GitLab、DeepSeek API 等 |
+| **apt 源主机（自动）** | 脚本会解析 `/etc/apt/sources.list*` 里的主机并自动加入白名单，保证 apt 可用 |
+| 任意网站的 **GET/HEAD** | 通过 `http_fetch` 工具（应用层方法校验，白名单外只读） |
+| **禁止** | 白名单以外的任何直连（shell/curl/程序都超时） |
+
+实现：
+- `nftables` 表 `inet sm_egress`，用 `socket cgroupv2` **精确匹配两个管家服务**（标准/完全），其它进程不受影响；
+- `sm-egress-sync.timer` 每 10 分钟刷新解析 IP；两个管家单元 `ExecStartPost` 在启动时立即刷新（nft 规则里的 cgroup ID 会随服务重启变化）；
+- 新增域名：编辑 `/etc/serverManager/egress-allowlist.conf` 后 `systemctl start sm-egress-sync.service`。
+
+> 注意：这是"目的地白名单"，不区分 HTTP 方法。因此向**白名单站点**发 POST 理论上可行，但这些站点（软件源/PyPI/GitHub 只读用途）本身没有本机凭据，风险低；白名单外的写入完全不可能（连不上）。若以后需要严格方法级限制，可再加 MITM 代理。

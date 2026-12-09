@@ -1,0 +1,8 @@
+[Unit]
+Description=serverManager egress allowlist sync (nftables)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sm-egress-sync.sh

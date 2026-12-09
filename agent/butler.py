@@ -58,7 +58,7 @@ SYSTEM_PROMPT = """你是运行在 Debian 主机上的集群管家（serverManag
 
 硬性规则：
 1. 文件和 shell 只能操作 /srv/agentbox（工作区），你永远没有 sudo 权限。
-2. shell 子进程没有网络；任何联网操作必须使用 http_fetch 工具。
+2. shell 子进程只能访问「网络读白名单」内的目的地（Debian/Ubuntu 软件源、PyPI、npm、GitHub/GitLab、DeepSeek API 等），其它站点一律超时；任意网站的通用阅读请使用 http_fetch 工具（白名单外仅 GET/HEAD，只读）。
 3. http_fetch 的网络策略（由本地代理强制执行，你无法绕过）：
    - 白名单域名（api.deepseek.com）允许任意 HTTP 方法；
    - 其它站点只允许 GET/HEAD（只读），POST/PUT/DELETE 等写入会被 403 拒绝。
@@ -75,11 +75,11 @@ SYSTEM_PROMPT = """你是运行在 Debian 主机上的集群管家（serverManag
 
 # 模式说明：标准模式 = 沙箱只读权限；完全模式 = root 权限（网络仍受限，apt 走 admind）
 MODE_NOTE = (
-    "当前模式：标准模式。你只能在 /srv/agentbox 工作区读写文件；没有 sudo；shell 无外网。"
+    "当前模式：标准模式。你只能在 /srv/agentbox 工作区读写文件；没有 sudo；shell 可访问网络读白名单内的目的地（软件源/PyPI/GitHub 等），其它外网不通。"
     if SM_MODE != "full" else
     "当前模式：完全权限模式（root）。你可以读写任意文件、用 systemctl 启停/重启服务、"
-    "以 root 运行命令；但 shell 仍没有外网。安装/更新软件请调用 admin 工具"
-    "（action=apt_install, packages=[...]），不要用 shell 里的 apt（会因无网络失败）。"
+    "以 root 运行命令；shell 可访问网络读白名单内的目的地（软件源/PyPI/GitHub 等），"
+    "其它外网不通。通用网页阅读用 http_fetch；装软件可用 admin 工具或直接 apt（白名单已覆盖软件源）。"
 )
 
 ADMIN_TOOL = {

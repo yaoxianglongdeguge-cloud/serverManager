@@ -131,6 +131,13 @@ chk "admind socket 存在" 'test -S /run/sm-admind.sock'
 chk "admind 审计日志存在" 'test -f /var/log/sm-admind.jsonl'
 
 echo
+echo "[11] 网络读白名单"
+chk "nft 表 sm_egress 存在" '/usr/sbin/nft list table inet sm_egress >/dev/null 2>&1'
+chk "白名单配置文件存在" 'test -f /etc/serverManager/egress-allowlist.conf'
+chk "egress 同步定时器运行中" 'systemctl is-active --quiet sm-egress-sync.timer'
+chk "管家规则引用当前服务实例" '/usr/sbin/nft list chain inet sm_egress out | grep -q "sm-butler.service"'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)

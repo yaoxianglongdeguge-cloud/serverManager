@@ -17,11 +17,10 @@ Environment=SM_EGRESS=http://127.0.0.1:8788/_fetch
 Environment=SM_MODE=full
 Environment=SM_ADMIND_SOCK=/run/sm-admind.sock
 ExecStart=/opt/sm-venv/bin/python /srv/serverManager/agent/butler.py
+ExecStartPost=+/usr/local/sbin/sm-egress-sync.sh
 Restart=on-failure
 RestartSec=3
 # 完全权限：本机 root 能力，但网络仍然只允许回环（联网必须走工具/admind）
-IPAddressDeny=any
-IPAddressAllow=127.0.0.1 ::1
 MemoryMax=6G
 CPUQuota=300%
 TasksMax=512
