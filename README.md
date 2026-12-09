@@ -136,12 +136,10 @@ git -C C:\Users\mryao\Documents\serverManager pull --ff-only debian main
 
 ## 工作约定（2026-12-09 用户确认）
 
-- **Debian 的代码版本需要自动同步到 Windows**：Windows 计划任务 `serverManager-sync` 每 5 分钟执行
-  `deploy\sync-to-github.ps1`（Debian → Windows 快进合并，然后尝试推 GitHub），日志追加到
-  `C:\Users\mryao\Documents\serverManager\sync.log`。
-- 推 GitHub 需要 Windows 的 GitHub SSH 公钥已加入账号；未加入时任务只完成“同步到 Windows”部分并记录警告。
+- **不建自动同步任务**：代码同步由用户口头触发（"同步一下"），收到后执行
+  `deploy\sync-to-github.ps1`（Debian → Windows 快进合并，然后尝试推 GitHub）。
+- 推 GitHub 需要 Windows 的 GitHub SSH 公钥已加入账号；未加入时只完成"同步到 Windows"部分。
 - Debian 上不保存任何 GitHub 凭据；推送只由 Windows 完成。
-- 查看计划任务：`Get-ScheduledTask -TaskName serverManager-sync`、`Get-ScheduledTaskInfo -TaskName serverManager-sync`。
 
 ## 安全注意
 
