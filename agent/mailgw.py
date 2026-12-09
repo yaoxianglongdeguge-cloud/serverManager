@@ -15,6 +15,7 @@
 """
 import email
 import email.header
+import email.policy
 import email.utils
 import hashlib
 import imaplib
@@ -136,7 +137,8 @@ def wait_result(task_id: str):
     return None
 
 
-def send_reply(to_addr, subject, body, in_reply_to=None):
+def send_reply(conn, to_addr, subject, body, in_reply_to=None):
+    """优先用 IMAP APPEND 直接写入收件箱（绕开 SMTP 投递延迟），失败回退 SMTP。"""
     msg = MIMEText(body, "plain", "utf-8")
     msg["From"] = ADDR
     msg["To"] = to_addr
@@ -145,11 +147,26 @@ def send_reply(to_addr, subject, body, in_reply_to=None):
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = in_reply_to
-    ctx = ssl.create_default_context()
-    with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30, context=ctx) as s:
-        s.login(ADDR, AUTHCODE)
-        s.send_message(msg)
-    log({"kind": "reply_sent", "to": to_addr, "subject": subject, "bytes": len(body)})
+    raw = msg.as_bytes(policy=email.policy.SMTP)
+    try:
+        typ, data = conn.append("INBOX", None,
+                                imaplib.Time2Internaldate(time.time()), raw)
+        if typ == "OK":
+            log({"kind": "reply_appended", "to": to_addr, "subject": subject,
+                 "bytes": len(raw)})
+            return
+        log({"kind": "append_failed", "detail": str(data)[:200]})
+    except Exception as e:
+        log({"kind": "append_error", "error": str(e)})
+    try:
+        ctx = ssl.create_default_context()
+        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30, context=ctx) as s:
+            s.login(ADDR, AUTHCODE)
+            s.send_message(msg)
+        log({"kind": "reply_sent_smtp", "to": to_addr, "subject": subject,
+             "bytes": len(body)})
+    except Exception as e:
+        log({"kind": "reply_smtp_error", "error": str(e)})
 
 
 def format_reply(result):
@@ -164,7 +181,7 @@ def format_reply(result):
     return text
 
 
-def handle_one(msg, state) -> bool:
+def handle_one(conn, msg, state) -> bool:
     """返回 True 表示这是任务邮件（应标记已读）；False 表示跳过且保持未读。"""
     msgid = (msg.get("Message-ID") or "").strip()
     subject = decode_subject(msg.get("Subject"))
@@ -203,7 +220,7 @@ def handle_one(msg, state) -> bool:
     else:
         reply = format_reply(result)
     try:
-        send_reply(from_addr, "Re: " + subject, reply, in_reply_to=msgid)
+        send_reply(conn, from_addr, "Re: " + subject, reply, in_reply_to=msgid)
     except Exception as e:
         log({"kind": "reply_error", "error": str(e), "task_id": task_id})
     if msgid:
@@ -247,7 +264,7 @@ def main():
                 if msg is None:
                     continue
                 try:
-                    is_task = handle_one(msg, state)
+                    is_task = handle_one(conn, msg, state)
                 except Exception:
                     log({"kind": "handle_error", "uid": uid,
                          "trace": traceback.format_exc()[-1200:]})
