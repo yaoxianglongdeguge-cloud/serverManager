@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""serverManager 管家（P1）
+
+常驻服务：轮询 /srv/agentbox/inbox/*.json 执行任务，结果写 /srv/agentbox/outbox/。
+
+网络边界（由 systemd 强制，见 deploy/sm-butler.service）：
+- 本进程只能访问 127.0.0.1 / ::1；
+- LLM 请求 -> 本地 LLM 代理 8787（由代理注入 DeepSeek key，本进程不持有真 key）；
+- 外网访问 -> 本地出口代理 8788（白名单域名任意方法，其它只读 GET/HEAD）；
+- shell 子进程同样受限：无法直接联网，必须走 http_fetch 工具。
+
+文件边界：只能读写 /srv/agentbox 下；无 sudo、无 capabilities。
+"""
+import json
+import os
+import re
+import subprocess
+import time
+import traceback
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+# ---------- 配置 ----------
+BASE = Path(os.environ.get("SM_ROOT", "/srv/agentbox"))
+INBOX = BASE / "inbox"
+OUTBOX = BASE / "outbox"
+WORK = BASE / "work"
+AUDIT = BASE / "audit"
+PROCESSED = INBOX / "processed"
+
+LLM_BASE = os.environ.get("SM_LLM_BASE", "http://127.0.0.1:8787/v1")
+LLM_KEY = os.environ.get("SM_LLM_KEY", "local-proxy")
+MODEL = os.environ.get("SM_MODEL", "deepseek-chat")
+EGRESS = os.environ.get("SM_EGRESS", "http://127.0.0.1:8788/_fetch")
+MAX_STEPS = int(os.environ.get("SM_MAX_STEPS", "24"))
+SHELL_TIMEOUT = int(os.environ.get("SM_SHELL_TIMEOUT", "120"))
+MAX_OUTPUT = 20000
+
+for d in (INBOX, OUTBOX, WORK, AUDIT, PROCESSED):
+    d.mkdir(parents=True, exist_ok=True)
+
+from openai import OpenAI  # noqa: E402
+
+client = OpenAI(base_url=LLM_BASE, api_key=LLM_KEY, timeout=180.0, max_retries=2)
+
+SYSTEM_PROMPT = """你是运行在 Debian 主机上的集群管家（serverManager），服务于用户 mryao。
+你可以使用工具在本机沙箱内完成任务。
+
+硬性规则：
+1. 文件和 shell 只能操作 /srv/agentbox（工作区），你永远没有 sudo 权限。
+2. shell 子进程没有网络；任何联网操作必须使用 http_fetch 工具。
+3. http_fetch 的网络策略（由本地代理强制执行，你无法绕过）：
+   - 白名单域名（api.deepseek.com）允许任意 HTTP 方法；
+   - 其它站点只允许 GET/HEAD（只读），POST/PUT/DELETE 等写入会被 403 拒绝。
+4. 不要尝试绕过沙箱、提权、修改自身代码或服务配置；这些都会被拒绝并记录审计。
+5. 回答用简体中文，简洁、可执行、给出关键结果。任务失败时说明原因和下一步建议。
+6. 需要多步操作时，先计划再逐步调用工具，最后汇总结果。"""
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "shell",
+            "description": "在工作区 /srv/agentbox/work 下执行 bash 命令。无网络、无 sudo。返回 exit_code 和输出。",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string", "description": "要执行的 bash 命令"}},
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "读取工作区内的文本文件（相对 /srv/agentbox/work 的路径）。",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "写入工作区内的文件（相对路径；目录不存在会自动创建）。",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "列出工作区内目录内容，默认当前目录。",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "default": "."}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "http_fetch",
+            "description": "通过出口代理访问网络。白名单域名可用任意方法；其它站点只允许 GET/HEAD（只读）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "method": {"type": "string", "default": "GET"},
+                    "body": {"type": "string", "description": "请求体（仅白名单域名允许非空）"},
+                    "headers": {"type": "object"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+]
+
+DENY_CMDS = [
+    r"\bsudo\b", r"\bsu\s", r"\bsystemctl\b", r"\bservice\b", r"\bmount\b",
+    r"\bumount\b", r"\bnft\b", r"\biptables\b", r"\bip6?tables\b", r"\bdd\s+if=",
+    r"\bmkfs", r"\brm\s+-rf\s+/(?!srv/agentbox)", r"\bchown\b", r"\bchmod\b.*\s/\b",
+]
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Audit:
+    def __init__(self, task_id):
+        self.path = AUDIT / f"{task_id}.jsonl"
+
+    def log(self, kind, **kw):
+        rec = {"ts": now(), "kind": kind, **kw}
+        try:
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception as e:  # 审计失败不影响主流程，但要打到日志
+            print(f"[audit-error] {e}", flush=True)
+
+
+def safe_path(p: str) -> Path:
+    root = WORK.resolve()
+    candidate = Path(p)
+    pp = (root / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
+    if pp != root and root not in pp.parents:
+        raise PermissionError(f"路径越界：只允许 {root} 之下")
+    return pp
+
+
+def tool_shell(command: str):
+    for pat in DENY_CMDS:
+        if re.search(pat, command):
+            return {"error": f"命令被策略拒绝（匹配 {pat}）", "command": command}
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(WORK),
+        "LANG": "C.UTF-8",
+        "TERM": "dumb",
+    }
+    try:
+        p = subprocess.run(
+            ["bash", "-lc", command], cwd=str(WORK), capture_output=True,
+            text=True, timeout=SHELL_TIMEOUT, env=env,
+        )
+        out = p.stdout
+        if p.stderr:
+            out += "\n[stderr]\n" + p.stderr
+        return {"exit_code": p.returncode, "output": out[:MAX_OUTPUT]}
+    except subprocess.TimeoutExpired:
+        return {"error": f"命令超时（>{SHELL_TIMEOUT}s）", "command": command}
+
+
+def tool_read_file(path: str):
+    p = safe_path(path)
+    if not p.is_file():
+        return {"error": f"不是文件：{path}"}
+    if p.stat().st_size > 2 * 1024 * 1024:
+        return {"error": "文件过大（>2MB），请用 shell 分块读取"}
+    return {"path": str(p), "content": p.read_text(errors="replace")[: MAX_OUTPUT * 5]}
+
+
+def tool_write_file(path: str, content: str):
+    p = safe_path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content)
+    return {"ok": True, "path": str(p), "bytes": len(content.encode())}
+
+
+def tool_list_dir(path: str = "."):
+    p = safe_path(path)
+    if not p.exists():
+        return {"error": f"不存在：{path}"}
+    items = []
+    for x in sorted(p.iterdir()):
+        try:
+            items.append({"name": x.name, "type": "dir" if x.is_dir() else "file", "size": x.stat().st_size})
+        except OSError:
+            items.append({"name": x.name, "type": "unknown"})
+    return {"path": str(p), "items": items[:200]}
+
+
+def tool_http_fetch(url: str, method: str = "GET", body=None, headers=None):
+    payload = json.dumps({"url": url, "method": method, "body": body, "headers": headers or {}}).encode()
+    req = urllib.request.Request(EGRESS, data=payload, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = {"error": raw[:2000]}
+        data["proxy_status"] = e.code
+    except Exception as e:
+        return {"error": f"出口代理请求失败：{e}"}
+    # 截断响应体，避免撑爆上下文
+    if isinstance(data.get("body"), str) and len(data["body"]) > MAX_OUTPUT * 2:
+        data["body"] = data["body"][: MAX_OUTPUT * 2] + "\n...[已截断]"
+    return data
+
+
+DISPATCH = {
+    "shell": tool_shell,
+    "read_file": tool_read_file,
+    "write_file": tool_write_file,
+    "list_dir": tool_list_dir,
+    "http_fetch": tool_http_fetch,
+}
+
+
+def run_task(task: str, task_id: str, audit: Audit) -> dict:
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": task},
+    ]
+    for step in range(1, MAX_STEPS + 1):
+        try:
+            resp = client.chat.completions.create(
+                model=MODEL, messages=messages, tools=TOOLS,
+                tool_choice="auto", temperature=0.2,
+            )
+        except Exception as e:
+            audit.log("llm_error", step=step, error=str(e))
+            return {"status": "llm_error", "error": f"模型调用失败：{e}"}
+
+        msg = resp.choices[0].message
+        audit.log("model", step=step, content=msg.content,
+                  tool_calls=[tc.function.name for tc in (msg.tool_calls or [])])
+
+        if not msg.tool_calls:
+            return {"status": "done", "result": msg.content, "steps": step}
+
+        messages.append({
+            "role": "assistant",
+            "content": msg.content or "",
+            "tool_calls": [
+                {"id": tc.id, "type": "function",
+                 "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
+                for tc in msg.tool_calls
+            ],
+        })
+        for tc in msg.tool_calls:
+            name = tc.function.name
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+            except Exception:
+                args = {}
+                result = {"error": "工具参数不是合法 JSON"}
+            else:
+                fn = DISPATCH.get(name)
+                try:
+                    result = fn(**args) if fn else {"error": f"未知工具：{name}"}
+                except Exception as e:
+                    result = {"error": f"工具执行异常：{e}"}
+            audit.log("tool", step=step, name=name, args=args, result=result)
+            messages.append({"role": "tool", "tool_call_id": tc.id,
+                             "content": json.dumps(result, ensure_ascii=False)})
+
+    return {"status": "max_steps", "error": f"超过最大步数 {MAX_STEPS}，任务未完成"}
+
+
+def main():
+    print(f"[butler] started, pid={os.getpid()}, root={BASE}, model={MODEL}", flush=True)
+    while True:
+        try:
+            for f in sorted(INBOX.glob("*.json")):
+                try:
+                    job = json.loads(f.read_text(encoding="utf-8"))
+                except Exception as e:
+                    f.rename(PROCESSED / f.name)
+                    print(f"[butler] 无效任务文件 {f.name}: {e}", flush=True)
+                    continue
+                task_id = str(job.get("id") or f.stem)
+                task = str(job.get("task") or "")
+                audit = Audit(task_id)
+                audit.log("task_start", task=task)
+                print(f"[butler] task {task_id} start", flush=True)
+                t0 = time.time()
+                try:
+                    res = run_task(task, task_id, audit)
+                except Exception as e:
+                    audit.log("task_exception", error=str(e), trace=traceback.format_exc()[-2000:])
+                    res = {"status": "error", "error": str(e)}
+                out = {
+                    "id": task_id,
+                    "task": task,
+                    "status": res.get("status"),
+                    "result": res.get("result"),
+                    "error": res.get("error"),
+                    "steps": res.get("steps"),
+                    "elapsed_sec": round(time.time() - t0, 2),
+                    "finished_at": now(),
+                }
+                (OUTBOX / f"{task_id}.json").write_text(
+                    json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+                f.rename(PROCESSED / f.name)
+                audit.log("task_end", status=out["status"], elapsed_sec=out["elapsed_sec"])
+                print(f"[butler] task {task_id} {out['status']} in {out['elapsed_sec']}s", flush=True)
+        except Exception as e:
+            print(f"[butler] loop error: {e}", flush=True)
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

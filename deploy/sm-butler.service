@@ -1,0 +1,45 @@
+[Unit]
+Description=serverManager butler agent
+After=sm-proxy.service
+Wants=sm-proxy.service
+
+[Service]
+Type=simple
+User=agentbot
+Group=agentbot
+WorkingDirectory=/srv/agentbox
+Environment=HOME=/srv/agentbox
+Environment=SM_ROOT=/srv/agentbox
+Environment=SM_LLM_BASE=http://127.0.0.1:8787/v1
+Environment=SM_LLM_KEY=local-proxy
+Environment=SM_MODEL=deepseek-chat
+Environment=SM_EGRESS=http://127.0.0.1:8788/_fetch
+ExecStart=/opt/sm-venv/bin/python /srv/serverManager/agent/butler.py
+Restart=on-failure
+RestartSec=3
+# ---- 沙箱 ----
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# 只能访问本机回环（LLM 代理 / 出口代理），没有 DNS、没有外网直连
+# 注意：必须同时写 IPAddressDeny=any，否则只写 allow 列表不会生效（默认全放行）
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1 ::1
+ReadOnlyPaths=/srv/serverManager
+ReadWritePaths=/srv/agentbox
+MemoryMax=6G
+CPUQuota=300%
+TasksMax=256
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

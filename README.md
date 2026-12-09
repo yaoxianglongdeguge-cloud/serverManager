@@ -1,0 +1,115 @@
+# serverManager —— Debian 集群管家（P1）
+
+一个常驻在 Debian 上的 **AI 管家（butler）**：接收任务、用 DeepSeek 规划、在沙箱里调用工具执行、把结果回传。
+以后扩展为"管家 + 多台工人（worker）"的集群模式，云服务器只做公网通信口。
+
+## 架构（P1）
+
+```
+调用方 (mryao)
+   │ 写入任务 JSON
+   ▼
+/srv/agentbox/inbox ──轮询──▶ butler (agentbot, systemd 沙箱)
+                                 │  models: DeepSeek (经 8787 代理，key 不在本进程)
+                                 │  外网:   出口代理 8788（白名单任意方法 / 白名单外只读）
+                                 ▼
+                          工具: shell / read_file / write_file / list_dir / http_fetch
+                                 │
+                                 ▼
+/srv/agentbox/outbox  ◀──结果 / 审计 JSONL
+```
+
+## 目录
+
+```
+serverManager/
+├── agent/
+│   ├── butler.py        # 管家：任务轮询 + DeepSeek 工具循环 + 审计
+│   ├── proxy.py         # 本地代理：8787 LLM 注入 key；8788 出口策略
+│   └── sm_task.py       # 命令行提交任务并等待结果
+├── deploy/
+│   ├── install.sh       # 一键安装（root）
+│   ├── sm-proxy.service # 代理 systemd 单元
+│   └── sm-butler.service# 管家 systemd 单元（沙箱 + 网络白名单）
+└── README.md
+```
+
+## 权限 / 网络模型
+
+| 边界 | 规则 | 强制手段 |
+|---|---|---|
+| 文件 | 只能读写 `/srv/agentbox`；`/srv/serverManager` 只读；`/home/mryao` 不可见 | systemd `ProtectHome=yes`、`ProtectSystem=strict`、`ReadWritePaths=/srv/agentbox` |
+| 权限 | 无 sudo、无 capabilities、不能改自身代码/服务 | 独立用户 `agentbot` + `CapabilityBoundingSet=` + `NoNewPrivileges=yes` |
+| 网络（管家进程） | **只能访问 127.0.0.1**，没有 DNS、没有外网直连 | `IPAddressAllow=127.0.0.1 ::1` |
+| 网络（shell 子进程） | 同样无外网（同一 cgroup） | 同上 |
+| 外网工具 | 通过出口代理 `http_fetch`：白名单域名任意方法；其它只允许 `GET/HEAD`（只读），写方法 403 | `proxy.py` 策略 + `ALLOW_ANY_HOSTS` |
+| API Key | 只在 `smproxy` 进程环境里（`/etc/serverManager/proxy.env`，600 root），管家进程看不到 | 本地 LLM 代理注入 `Authorization` |
+| 审计 | 每次模型调用、工具调用、任务起止写 JSONL | `/srv/agentbox/audit/<task-id>.jsonl` |
+
+**白名单**：`ALLOW_ANY_HOSTS`（当前仅 `api.deepseek.com`；以后把云 hub 域名加进去）。
+
+## 安装
+
+```bash
+# 以 root 运行（会把 /home/mryao/serverManager 移动到 /srv/serverManager）
+sudo bash ~/install.sh
+```
+
+安装内容：创建 `agentbot` / `smproxy` 用户和 `sm` 组（mryao 加入）、建目录、venv 装 `openai`、
+把 API Key 落到 `/etc/serverManager/proxy.env`(600)、安装并启动 `sm-proxy` / `sm-butler` 两个服务。
+
+## 使用
+
+```bash
+# 提交任务（等结果）
+python3 /srv/serverManager/agent/sm_task.py "查看系统资源占用，并用中文总结"
+
+# 自定义超时
+python3 /srv/serverManager/agent/sm_task.py "写一个 bash 脚本统计日志里的错误数" --timeout=600
+```
+
+## 服务管理
+
+```bash
+systemctl status sm-proxy sm-butler
+journalctl -u sm-butler -f          # 管家实时日志
+journalctl -u sm-proxy -f           # 代理日志（含 egress 放行/拒绝记录）
+ls /srv/agentbox/audit/             # 审计文件
+```
+
+## 从 Windows 拉取本仓库
+
+```powershell
+scp -r -i "$env:USERPROFILE\.ssh\id_ed25519_javarelay" mryao@10.66.66.2:/srv/serverManager .\
+```
+
+仓库 remote 已指向 `https://github.com/yaoxianglongdeguge-cloud/serverManager`，
+在 Debian 上配置好凭据后可 `git push`；也可以从 Windows 端直接推。
+
+## 路线图
+
+- **P1（当前）**：本地文件任务通道 + 工具循环 + 沙箱 + 代理策略 + 审计
+- **P2**：`call_agent`（接 Codex CLI 当编码工人）、任务状态机/重试、审批流（邮件/QQ 回复 `approve <id>`）
+- **P3**：云 hub（任务 API + 队列 + worker 注册）、邮箱通道（IMAP IDLE）、多工人
+- **P4**：QQ 通道、监控面板、按能力标签路由
+
+## 安全注意
+
+- DeepSeek API Key 曾出现在聊天记录中，**建议轮换**；轮换后只需更新 `/etc/serverManager/proxy.env` 并 `systemctl restart sm-proxy`。
+- 不要把任何 Windows 凭据、ssh 私钥放进 `/srv/agentbox` 或本仓库。
+- 新增白名单域名时，在 `/etc/serverManager/proxy.env` 的 `ALLOW_ANY_HOSTS` 里追加（逗号分隔）并重启 `sm-proxy`。
+- 查看服务日志：`sudo journalctl -u sm-butler -f`（普通用户需在 `systemd-journal` 组，安装脚本可加入）。
+
+## P1 验证记录（2026-12-09）
+
+| 验证项 | 结果 |
+|---|---|
+| 管家常驻 + 任务通道（inbox/outbox） | ✅ `sm_task.py` 提交后 2–4 秒返回结果 |
+| 系统资源查询任务 | ✅ 正确读取 CPU/内存/磁盘并中文总结 |
+| shell 子进程联网 | ✅ 失败（`curl: (6) Could not resolve host`，无 DNS/无外网） |
+| `http_fetch` 白名单外 GET（只读） | ✅ 允许，成功取到 debian.org 页面 title |
+| `http_fetch` 白名单外 POST（写入） | ✅ 出口代理返回 `403 method_not_allowed_outside_whitelist`，请求未发出 |
+| 白名单域名任意方法 | ✅ `api.deepseek.com` 的 LLM 调用正常 |
+| 管家进程 env 是否含 API Key | ✅ 不含（Key 只在 `smproxy` 进程） |
+| 沙箱网络过滤 | ✅ `IPAddressDeny=0.0.0.0/0 ::/0` + `IPAddressAllow=127.0.0.1 ::1`（只写 Allow 不生效，必须配 Deny） |
+
