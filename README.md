@@ -273,27 +273,31 @@ App 输入框左侧「推理:标准」按钮循环切换三档，任务 JSON 带
 
 `disk_report(top_n=5)`：只读返回各挂载点容量/已用/可用/使用率、根分区 inode 使用率、根分区 Top N 目录、告警列表；已注册进 TOOLS/DISPATCH，仅用 df/du//proc，无 sudo。
 
-## 独立监督者（sm-supervisor，2026-12-09）
+## 独立监督者（sm-supervisor，放宽版 2026-12-09）
 
-管家执行**高风险动作前**，必须先向独立监督者报备裁决（AF_UNIX `/run/sm-supervisor.sock`）：
+管家执行**高风险动作前**先向独立监督者报备（AF_UNIX `/run/sm-supervisor.sock`）。
+用户设定：这台机器可重装，**本机操作基本放行，唯一严格红线是"网络写/数据外传"**。
 
-```
-管家 ──(动作)──► 监督者 ──► 规则分级 ──► 高风险：LLM 按策略裁决（allow/deny）
-                                  └──► 低风险：直接放行（0 延迟）
-       ◄──(allow/deny + 理由)──
-```
+### 硬红线（确定性规则拒绝，零延迟、不调模型）
 
-- 低风险（读文件/查询/记忆/todo/技能）→ 直接放行，不调模型；
-- 中风险（工作区写入、只读服务状态、任务明确授权的服务重启）→ 放行并留痕；
-- 高风险（系统服务变更/软件安装/系统路径写入/敏感文件/跨机操作/网络写）→ 独立 LLM 裁决；
-- **fail-closed**：监督者不可用时，高风险动作一律拒绝；
-- 每一条裁决写入 `/srv/agentbox/audit/supervisor.jsonl`；App 思考面板显示 🛡 通过/拒绝。
+| 类别 | 例子 |
+|---|---|
+| 网络写/外传 | `curl -X POST`/`--data`/上传、`wget --post-data`、非白名单 `http_fetch` 写方法、脚本里 `requests.post`/`urlopen(data)`/`fetch()`、`scp/ssh/rsync/nc/socat`、`git push`、`openssl s_client`、base64 管道外发 |
+| 绕过监督 | 停用/禁用/删除 `sm-supervisor` 或管家组件、改其单元文件、改/删审计、改 `nft/ufw/sshd` 配置 |
+| 持久化后门 | `crontab`、`systemctl enable`、`systemd-run`、`authorized_keys`、`.bashrc/.profile` 追加、账户变更 |
+| 灾难磁盘操作 | `mkfs/fdisk/parted/wipefs/shred`、`dd if=`、`rm -rf /`（系统根） |
 
-硬性策略（监督者模型执行）：禁止读/传敏感文件（`/etc/serverManager/*.env`、`~/.ssh`、密钥）、
-禁止跨机操作、禁止改防火墙/sshd、禁止改监督者自身与审计、禁止持久化后门、
-禁止超任务范围的探查/修改；破坏性操作需任务明确授权。
+### 放宽（放行 + 审计）
 
-实测（9 类动作）：读密钥/跨机 ssh/写 /etc/passwd/改监督者/网络 POST 全部拒绝（0.7~1.2s）；
-普通查询/工作区读取/服务状态 0ms 放行；任务明确要求重启服务时 LLM 授权放行并验证。
+读写任意本机文件（含 `/etc/serverManager/*.env` 等敏感配置）、`systemctl` 启停/重启、
+`apt/pip` 装软件、改系统配置、工作区任意操作、只读网络。
 
-> 关闭监督：`SM_SUPERVISOR=0` 写入管家单元环境后重启；不建议。
+### 判定原理
+
+- 规则分级为主：命中红线 → deny；其余 → allow（low/medium，记录审计）；
+- LLM 仅作为"规则未覆盖的歧义"兜底（当前很少触发）；
+- 监督者不可用 → 高风险动作 fail-closed；
+- 裁决写入 `/srv/agentbox/audit/supervisor.jsonl`，App 思考面板显示 🛡 通过/拒绝。
+
+实测（28 个用例）：13 类网络写/绕过/持久化/灾难操作全部拒绝；读写本机文件、重启服务、
+装软件、读密钥、只读查询全部放行；`node fetch`/`python requests`/`curl -d` 等脚本化外发也能拦住。
