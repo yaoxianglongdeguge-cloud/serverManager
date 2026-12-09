@@ -77,14 +77,30 @@ journalctl -u sm-proxy -f           # 代理日志（含 egress 放行/拒绝记
 ls /srv/agentbox/audit/             # 审计文件
 ```
 
-## 从 Windows 拉取本仓库
+## GitHub 同步（Debian 不持有 GitHub 凭据）
+
+安全策略：**Debian 上不保存任何能写你 GitHub 的凭据**。Debian 只做本地 git 仓库，
+由 Windows 作为“中转”：从 Debian 拉取 → 推送到 GitHub。
+
+Windows 端仓库位置：`C:\Users\mryao\Documents\serverManager`
+（`origin` = GitHub，`debian` = `ssh://mryao@10.66.66.2/srv/serverManager`）
 
 ```powershell
-scp -r -i "$env:USERPROFILE\.ssh\id_ed25519_javarelay" mryao@10.66.66.2:/srv/serverManager .\
+# 一键同步：Debian -> Windows -> GitHub
+powershell -ExecutionPolicy Bypass -File C:\Users\mryao\Documents\serverManager\deploy\sync-to-github.ps1
 ```
 
-仓库 remote 已指向 `https://github.com/yaoxianglongdeguge-cloud/serverManager`，
-在 Debian 上配置好凭据后可 `git push`；也可以从 Windows 端直接推。
+脚本做三件事：`git fetch debian` → `git merge --ff-only debian/main` → `git push origin main`。
+
+如果只想拉代码不推送：
+
+```powershell
+git -C C:\Users\mryao\Documents\serverManager pull --ff-only debian main
+```
+
+> 首次在 Windows 上推 GitHub 会弹出凭据登录（Git Credential Manager），之后免密。
+> Debian 侧没有 GitHub 密钥、没有 remote，无法主动碰你的 GitHub。
+
 
 ## 路线图
 
