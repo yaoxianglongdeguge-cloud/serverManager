@@ -98,15 +98,43 @@
   #messages { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden;
               padding:var(--s3); display:flex; flex-direction:column; gap:var(--s2);
               -webkit-overflow-scrolling:touch; }
-  .msg { max-width:82%; padding:var(--s2) var(--s3); border-radius:var(--r);
-         font-size:13.5px; line-height:1.45; white-space:pre-wrap;
-         overflow-wrap:anywhere; word-break:break-word; }
-  .msg.user { align-self:flex-end; background:var(--user); color:#ffffff; border-bottom-right-radius:4px; }
-  .msg.assistant { align-self:flex-start; background:var(--butler); color:var(--text);
-                   border:1px solid var(--line); border-bottom-left-radius:4px; }
-  .msg.streaming::after { content:'▍'; color:var(--accent); margin-left:1px;
-                          animation:blink 1s steps(2,start) infinite; }
+  .msg { font-size:13.5px; overflow-wrap:anywhere; word-break:break-word; }
+  /* 用户消息：右侧浅灰小气泡（参考 DeepSeek） */
+  .msg.user { align-self:flex-end; max-width:82%; padding:8px 12px; border-radius:12px;
+              background:#f2f3f5; color:var(--text); white-space:pre-wrap; line-height:1.5; }
+  /* AI 回复：不包气泡，直接占满整行 */
+  .msg.assistant { align-self:stretch; width:100%; max-width:none; padding:2px 0 0;
+                   background:transparent; border:0; color:var(--text); }
+  .msg.assistant .md { font-size:13.5px; line-height:1.6; }
+  .msg.streaming .md::after { content:'▍'; color:var(--accent); margin-left:1px;
+                              animation:blink 1s steps(2,start) infinite; }
   @keyframes blink { 50% { opacity:0; } }
+
+  /* ---------- Markdown（AI 回复） ---------- */
+  .md p { margin:0 0 8px; }
+  .md p:last-child { margin-bottom:0; }
+  .md h1,.md h2,.md h3,.md h4 { margin:12px 0 6px; line-height:1.35; font-weight:600; }
+  .md h1 { font-size:16px; } .md h2 { font-size:15px; }
+  .md h3 { font-size:14px; } .md h4 { font-size:13.5px; }
+  .md h1:first-child,.md h2:first-child,.md h3:first-child { margin-top:0; }
+  .md ul,.md ol { margin:0 0 8px; padding-left:18px; }
+  .md li { margin:2px 0; }
+  .md code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px;
+             background:#f3f4f6; border:1px solid var(--line); border-radius:4px; padding:0 4px; }
+  .md pre { margin:8px 0; padding:10px; background:#f6f7f9; border:1px solid var(--line);
+            border-radius:8px; overflow:auto; max-height:340px; }
+  .md pre code { background:transparent; border:0; padding:0; font-size:12px; line-height:1.5;
+                 white-space:pre; }
+  .md blockquote { margin:6px 0; padding:4px 10px; border-left:3px solid var(--line);
+                   color:var(--dim); background:#f8fafc; }
+  .md table { border-collapse:collapse; margin:8px 0; font-size:12.5px; display:block;
+              overflow-x:auto; max-width:100%; }
+  .md th,.md td { border:1px solid var(--line); padding:4px 8px; text-align:left; vertical-align:top; }
+  .md th { background:#f6f7f9; font-weight:600; }
+  .md tr:nth-child(even) td { background:#fbfcfe; }
+  .md hr { border:0; border-top:1px solid var(--line); margin:10px 0; }
+  .md a { color:var(--accent); text-decoration:none; }
+  .md strong { font-weight:600; }
 
   /* ---------- 思考过程（默认折叠） ---------- */
   #thinking { flex:0 0 auto; display:none; border-top:1px solid var(--line); background:#f8fafc; }
@@ -225,12 +253,106 @@ let currentConv = null;
 let streaming = false;
 let currentTaskId = null;
 let streamEl = null;
+let streamBuf = '';
 let lastUsage = null;
 let mode = localStorage.getItem('sm_mode') || 'standard';
 let reasoning = localStorage.getItem('sm_reasoning') || 'standard';
 
-/* ---------- 计划：一行紧凑 chips ---------- */
-function renderPlan(todos) {
+/* ---------- 轻量 Markdown 渲染（先转义，安全） ---------- */
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function inlineMd(s) {
+  let x = escHtml(s);
+  x = x.replace(/`([^`]+)`/g, (m, c) => '<code>' + c + '</code>');
+  x = x.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  x = x.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+  x = x.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+                '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return x;
+}
+function renderMarkdown(src) {
+  try {
+    const lines = String(src || '').replace(/\r\n/g, '\n').split('\n');
+    const out = [];
+    let para = [];
+    let i = 0;
+    const flush = () => {
+      if (para.length) {
+        out.push('<p>' + inlineMd(para.join('\n').replace(/\n/g, '<br>')) + '</p>');
+        para = [];
+      }
+    };
+    const cells = l => l.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(s => s.trim());
+    while (i < lines.length) {
+      const line = lines[i];
+      let m = line.match(/^```(\w*)\s*$/);
+      if (m) {
+        flush();
+        const code = [];
+        i++;
+        while (i < lines.length && !/^```\s*$/.test(lines[i])) { code.push(lines[i]); i++; }
+        i++;
+        out.push('<pre><code>' + escHtml(code.join('\n')) + '</code></pre>');
+        continue;
+      }
+      if (/\|/.test(line) && i + 1 < lines.length && /\|/.test(lines[i + 1]) &&
+          /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1])) {
+        flush();
+        const head = cells(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && /\|/.test(lines[i]) && lines[i].trim() !== '') {
+          rows.push(cells(lines[i])); i++;
+        }
+        let html = '<table><thead><tr>' + head.map(c => '<th>' + inlineMd(c) + '</th>').join('') +
+                   '</tr></thead><tbody>';
+        for (const r of rows) {
+          html += '<tr>' + r.map(c => '<td>' + inlineMd(c) + '</td>').join('') + '</tr>';
+        }
+        out.push(html + '</tbody></table>');
+        continue;
+      }
+      m = line.match(/^(#{1,6})\s+(.*)$/);
+      if (m) {
+        flush();
+        const lv = Math.min(m[1].length, 4);
+        out.push('<h' + lv + '>' + inlineMd(m[2]) + '</h' + lv + '>');
+        i++; continue;
+      }
+      if (/^\s*([-*_])\1{2,}\s*$/.test(line)) { flush(); out.push('<hr>'); i++; continue; }
+      if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
+        flush();
+        const ordered = /^\s*\d+\.\s+/.test(line);
+        const items = [];
+        while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) {
+          items.push(lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, '')); i++;
+        }
+        out.push('<' + (ordered ? 'ol' : 'ul') + '>' +
+                 items.map(t => '<li>' + inlineMd(t) + '</li>').join('') +
+                 '</' + (ordered ? 'ol' : 'ul') + '>');
+        continue;
+      }
+      if (/^\s*>\s?/.test(line)) {
+        flush();
+        const q = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          q.push(lines[i].replace(/^\s*>\s?/, '')); i++;
+        }
+        out.push('<blockquote>' + inlineMd(q.join('\n').replace(/\n/g, '<br>')) + '</blockquote>');
+        continue;
+      }
+      if (line.trim() === '') { flush(); i++; continue; }
+      para.push(line); i++;
+    }
+    flush();
+    return out.join('\n');
+  } catch (e) {
+    return '<p>' + escHtml(src) + '</p>';
+  }
+}
+
+/* ---------- 计划：一行紧凑 chips ---------- */function renderPlan(todos) {
   const box = $('#plan');
   if (!todos || !todos.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
   box.style.display = 'flex';
@@ -296,7 +418,11 @@ function ensureStreamEl() {
   if (streamEl) return streamEl;
   streamEl = document.createElement('div');
   streamEl.className = 'msg assistant streaming';
+  const md = document.createElement('div');
+  md.className = 'md';
+  streamEl.appendChild(md);
   $('#messages').appendChild(streamEl);
+  streamBuf = '';
   return streamEl;
 }
 
@@ -353,7 +479,14 @@ async function openConversation(id) {
 function bubble(role, content) {
   const d = document.createElement('div');
   d.className = 'msg ' + role;
-  d.textContent = content;
+  if (role === 'assistant') {
+    const md = document.createElement('div');
+    md.className = 'md';
+    md.innerHTML = renderMarkdown(content);
+    d.appendChild(md);
+  } else {
+    d.textContent = content;
+  }
   $('#messages').appendChild(d);
   $('#messages').scrollTop = 1e9;
   return d;
@@ -413,7 +546,8 @@ function handleEvent(ev) {
   }
   if (ev.type === 'delta') {
     const el = ensureStreamEl();
-    el.textContent = (el.textContent + ev.text).slice(-6000);
+    streamBuf = (streamBuf + ev.text).slice(-20000);
+    el.querySelector('.md').innerHTML = renderMarkdown(streamBuf);
     $('#messages').scrollTop = 1e9;
     return;
   }
@@ -433,7 +567,7 @@ function handleEvent(ev) {
   } else if (ev.type === 'status') {
     thinkingLine('▶ ' + ev.text);
   } else if (ev.type === 'done') {
-    if (streamEl) { streamEl.remove(); streamEl = null; }
+    if (streamEl) { streamEl.remove(); streamEl = null; streamBuf = ''; }
     const content = ev.status === 'done' ? (ev.result || '(空)')
       : ('任务失败：' + (ev.error || ev.result || ev.status));
     bubble('assistant', content);
@@ -454,7 +588,7 @@ async function send() {
   if (!text || streaming || !currentConv) return;
   streaming = true; $('#btnSend').disabled = true;
   $('#input').value = ''; $('#input').style.height = '34px';
-  streamEl = null; lastUsage = null;
+  streamEl = null; streamBuf = ''; lastUsage = null;
   $('#plan').innerHTML = ''; $('#plan').style.display = 'none';
   const empty = $('#empty'); if (empty) empty.remove();
   bubble('user', text);
