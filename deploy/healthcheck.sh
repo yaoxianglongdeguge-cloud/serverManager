@@ -25,9 +25,10 @@ chk "出口代理监听 127.0.0.1:8788"   "ss -lnt | grep -q '127.0.0.1:8788'"
 
 echo
 echo "[3] 管家沙箱"
-sandbox=$(systemctl show sm-butler -p IPAddressDeny -p IPAddressAllow -p ProtectSystem -p ProtectHome --no-pager)
-chk "网络仅回环（IPAddressDeny=any）" "echo \"\$sandbox\" | grep -q 'IPAddressDeny=::/0 0.0.0.0/0'"
-chk "允许 127.0.0.1/::1"              "echo \"\$sandbox\" | grep -q 'IPAddressAllow=127.0.0.1'"
+sandbox=$(systemctl show sm-butler -p ProtectSystem -p ProtectHome -p CapabilityBoundingSet --no-pager)
+# 网络：IPAddress* 过滤已由 nftables 白名单（inet sm_egress，按 cgroup 匹配）接管
+chk "网络由 nftables 白名单限制" ' /usr/sbin/nft list table inet sm_egress >/dev/null 2>&1 && /usr/sbin/nft list chain inet sm_egress out | grep -q "sm-butler.service"'
+chk "管家无 capabilities"            "echo \"\$sandbox\" | grep -q 'CapabilityBoundingSet='"
 chk "ProtectSystem=strict"            "echo \"\$sandbox\" | grep -q 'ProtectSystem=strict'"
 chk "ProtectHome=yes"                 "echo \"\$sandbox\" | grep -q 'ProtectHome=yes'"
 
