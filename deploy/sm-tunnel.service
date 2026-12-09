@@ -1,0 +1,38 @@
+[Unit]
+Description=serverManager reverse tunnel to cloud (127.0.0.1:8444 -> 127.0.0.1:5180)
+Documentation=file:///srv/serverManager/README.md
+After=network-online.target
+Wants=network-online.target
+# 从挂起恢复后重新建立隧道（即使服务没退出也重启一次）
+After=suspend.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=simple
+User=mryao
+Group=mryao
+ExecStart=/usr/bin/ssh -N \
+    -o BatchMode=yes \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=3 \
+    -o ExitOnForwardFailure=yes \
+    -o StrictHostKeyChecking=accept-new \
+    -i /home/mryao/.ssh/id_ed25519_tunnel \
+    -R 127.0.0.1:8444:127.0.0.1:5180 \
+    tunnel@39.96.200.248
+Restart=always
+RestartSec=5
+# 沙箱：只允许连云服务器 IP 和本地回环
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1 39.96.200.248
+MemoryMax=128M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

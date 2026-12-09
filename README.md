@@ -185,3 +185,23 @@ git -C C:\Users\mryao\Documents\serverManager pull --ff-only debian main
 | 管家进程 env 是否含 API Key | ✅ 不含（Key 只在 `smproxy` 进程） |
 | 沙箱网络过滤 | ✅ `IPAddressDeny=0.0.0.0/0 ::/0` + `IPAddressAllow=127.0.0.1 ::1`（只写 Allow 不生效，必须配 Deny） |
 
+
+## 云中转：反向隧道（P2 基础）
+
+Debian 作为集群中心常驻在线，云服务器只做"消息出入口/转发"：
+
+```
+Android App ──HTTPS──▶ 云 39.96.200.248（Caddy + TLS，待建）
+                         │ 127.0.0.1:8444
+                         │ SSH 反向隧道（Debian 主动出站，systemd 托管）
+                         ▼
+                    Debian 127.0.0.1:5180（Console 后端，待建）
+```
+
+- Debian 服务：`sm-tunnel.service`（systemd，`Restart=always`，`ServerAliveInterval=30`，开机自启，resume 后重建）
+- 云上受限账号：`tunnel`（仅允许转发 `127.0.0.1:8444`，禁 shell/pty/agent/X11 转发，强制 nologin）
+- 云上 sshd 已加固：仅密钥登录（`PasswordAuthentication no`），ufw 仅放行 22
+- 云上隧道端口只绑回环：公网不可直接访问 8444；将来由 Caddy 以 8443 TLS 对外
+- 排障：`systemctl status sm-tunnel`、`sudo journalctl -u sm-tunnel -f`；云上 `ss -lnt | grep 8444`
+
+> 注意：后端监听端口约定为 Debian `127.0.0.1:5180`；云上 ufw 在 Caddy 就绪后追加放行 8443。
