@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# serverManager P1 部署自检
+# 用法：
+#   bash /srv/serverManager/deploy/healthcheck.sh        # 普通检查（mryao）
+#   sudo bash /srv/serverManager/deploy/healthcheck.sh   # 完整检查（含 API Key 隔离）
+PASS=0; FAIL=0; SKIP=0
+ok()   { printf "  \033[32m✅\033[0m %-46s %s\n" "$1" "${2:-}"; PASS=$((PASS+1)); }
+bad()  { printf "  \033[31m❌\033[0m %-46s %s\n" "$1" "${2:-}"; FAIL=$((FAIL+1)); }
+skip() { printf "  \033[33m➖\033[0m %-46s %s\n" "$1" "${2:-}"; SKIP=$((SKIP+1)); }
+chk()  { local name="$1" cond="$2" detail="${3:-}"; if eval "$cond" >/dev/null 2>&1; then ok "$name" "$detail"; else bad "$name" "$detail"; fi; }
+
+echo "=== serverManager P1 部署自检（$(date '+%F %T')，$(hostname)，用户 $(whoami)）==="
+
+echo
+echo "[1] systemd 服务"
+chk "sm-proxy 运行中"   'systemctl is-active --quiet sm-proxy'
+chk "sm-butler 运行中"  'systemctl is-active --quiet sm-butler'
+chk "sm-proxy 开机自启"  'systemctl is-enabled --quiet sm-proxy'
+chk "sm-butler 开机自启" 'systemctl is-enabled --quiet sm-butler'
+
+echo
+echo "[2] 本地代理端口"
+chk "LLM 代理监听 127.0.0.1:8787"   "ss -lnt | grep -q '127.0.0.1:8787'"
+chk "出口代理监听 127.0.0.1:8788"   "ss -lnt | grep -q '127.0.0.1:8788'"
+
+echo
+echo "[3] 管家沙箱"
+sandbox=$(systemctl show sm-butler -p IPAddressDeny -p IPAddressAllow -p ProtectSystem -p ProtectHome --no-pager)
+chk "网络仅回环（IPAddressDeny=any）" "echo \"\$sandbox\" | grep -q 'IPAddressDeny=::/0 0.0.0.0/0'"
+chk "允许 127.0.0.1/::1"              "echo \"\$sandbox\" | grep -q 'IPAddressAllow=127.0.0.1'"
+chk "ProtectSystem=strict"            "echo \"\$sandbox\" | grep -q 'ProtectSystem=strict'"
+chk "ProtectHome=yes"                 "echo \"\$sandbox\" | grep -q 'ProtectHome=yes'"
+
+echo
+echo "[4] 网络出口策略（直接调用出口代理验证）"
+get_resp=$(curl -s --max-time 25 -X POST http://127.0.0.1:8788/_fetch \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://www.debian.org/","method":"GET"}' 2>/dev/null)
+if echo "$get_resp" | grep -q '"status": 200'; then
+  ok "白名单外 GET 允许（只读）"
+else
+  bad "白名单外 GET 允许（只读）" "$(echo "$get_resp" | head -c 120)"
+fi
+post_resp=$(curl -s --max-time 20 -X POST http://127.0.0.1:8788/_fetch \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://httpbin.org/post","method":"POST","body":"x"}' 2>/dev/null)
+if echo "$post_resp" | grep -q 'method_not_allowed_outside_whitelist'; then
+  ok "白名单外 POST 被拒绝"
+else
+  bad "白名单外 POST 被拒绝" "$(echo "$post_resp" | head -c 120)"
+fi
+
+echo
+echo "[5] 端到端任务（真实调用 DeepSeek + shell）"
+task_out=$(python3 /srv/serverManager/agent/sm_task.py "只回复四个字：部署正常" --timeout=150 2>&1 | tail -5)
+if echo "$task_out" | grep -q '\[done\]'; then
+  ok "任务闭环（提交→模型→返回）" "$(echo "$task_out" | grep '\[done\]' | head -1)"
+else
+  bad "任务闭环（提交→模型→返回）" "$(echo "$task_out" | tail -1 | head -c 120)"
+fi
+
+echo
+echo "[6] 审计与仓库"
+audit_n=$(ls /srv/agentbox/audit/*.jsonl 2>/dev/null | wc -l)
+chk "审计日志存在（任务数 >= 1）" "[ $audit_n -ge 1 ]" "现有 $audit_n 个任务审计"
+chk "git 仓库分支为 main" "git -C /srv/serverManager rev-parse --abbrev-ref HEAD | grep -qx main"
+chk "git 工作区干净（可选）" "test -z \"\$(git -C /srv/serverManager status --porcelain)\""
+
+echo
+echo "[7] API Key 隔离（需要 root）"
+if [ "$(id -u)" -eq 0 ]; then
+  bp=$(systemctl show -p MainPID --value sm-butler)
+  pp=$(systemctl show -p MainPID --value sm-proxy)
+  if tr '\0' '\n' < "/proc/$bp/environ" | grep -q DEEPSEEK_API_KEY; then
+    bad "管家进程不含 API Key"
+  else
+    ok "管家进程不含 API Key"
+  fi
+  if tr '\0' '\n' < "/proc/$pp/environ" | grep -q DEEPSEEK_API_KEY; then
+    ok "代理进程持有 API Key"
+  else
+    bad "代理进程持有 API Key"
+  fi
+else
+  skip "管家进程不含 API Key" "需要 sudo 运行才能检查"
+  skip "代理进程持有 API Key" "需要 sudo 运行才能检查"
+fi
+
+echo
+echo "================ 结果：PASS=$PASS  FAIL=$FAIL  SKIP=$SKIP ================"
+if [ "$FAIL" -eq 0 ]; then
+  echo "✅ 部署验证通过"
+  exit 0
+else
+  echo "❌ 有 $FAIL 项失败，请查看上面输出"
+  exit 1
+fi
