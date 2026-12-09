@@ -229,3 +229,22 @@ App 输入框左侧的「标准 / 完全权限」按钮可切换，任务会路�
 - 新增域名：编辑 `/etc/serverManager/egress-allowlist.conf` 后 `systemctl start sm-egress-sync.service`。
 
 > 注意：这是"目的地白名单"，不区分 HTTP 方法。因此向**白名单站点**发 POST 理论上可行，但这些站点（软件源/PyPI/GitHub 只读用途）本身没有本机凭据，风险低；白名单外的写入完全不可能（连不上）。若以后需要严格方法级限制，可再加 MITM 代理。
+
+## 管家 v2：规划 / 执行 / 验证（2026-12-09）
+
+BUTLER 从"单循环 + 4 工具"升级为工业级结构：
+
+| 能力 | 说明 |
+|---|---|
+| 规划 | 复杂任务先由 `deepseek-reasoner` 规划器拆 3~8 步 → 注入执行器 → `todo_write` 跟踪勾选 |
+| 验证 | 有写操作/变更命令后，强制自检（重读文件、跑检查、看服务状态）才能收尾，并附证据 |
+| 工具 | `read`(行号/分页)、`edit`(精确替换)、`write_file`、`grep`、`glob`、`shell`(cwd/timeout)、`list_dir`、`http_fetch`、`skill`、`todo_write`、`delegate`、`remember/recall/forget`、`admin`(完全模式) |
+| 子代理 | `delegate` 独立上下文并行干活，主代理只汇总 |
+| 技能库 | `/srv/serverManager/skills/*.md` 按需加载（内置：系统巡检/服务排障/日志分析/部署服务） |
+| 流式输出 | 模型 token 级写入审计 `delta`，App 实时打字机显示 |
+| 用量 | 每任务 token 输入/输出 + 预估费用（写入 outbox / MySQL / App 完成提示） |
+| 取消 | App「停止」→ `/api/tasks/{id}/cancel` → `/srv/agentbox/cancel/<id>` → 管家步间中止 |
+| 上下文压缩 | 会话超 110K 字符时自动压缩早期工具输出，控制 token 成本 |
+| 并行工具 | 只读工具 + 只读 shell + 子代理同一步并行执行 |
+
+成本参考：简单查询约 ¥0.01~0.03/任务；复杂分析 20 步约 ¥0.3~0.9（已加压缩，后续可再优化）。

@@ -37,6 +37,7 @@ SM_ROOT = Path(env("SM_ROOT", "/srv/agentbox"))
 INBOX = SM_ROOT / "inbox"
 OUTBOX = SM_ROOT / "outbox"
 AUDIT = SM_ROOT / "audit"
+CANCEL = SM_ROOT / "cancel"
 WEB_DIR = Path(env("SM_WEB_DIR", str(Path(__file__).resolve().parent)))
 TOKEN = env("SM_CONSOLE_TOKEN")
 if not TOKEN:
@@ -84,6 +85,10 @@ class Task(Base):
     prompt: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(24), default="queued")
     mode: Mapped[str] = mapped_column(String(16), default="standard")
+    model: Mapped[str] = mapped_column(String(64), default="")
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    cost_cny: Mapped[float] = mapped_column(Float, default=0.0)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     steps: Mapped[int] = mapped_column(Integer, default=0)
@@ -96,14 +101,21 @@ Base.metadata.create_all(engine)
 
 
 def ensure_schema():
-    """轻量迁移：给已有 tasks 表补 mode 列。"""
+    """轻量迁移：给已有 tasks 表补列。"""
+    stmts = {
+        "mode": "ALTER TABLE tasks ADD COLUMN mode VARCHAR(16) NOT NULL DEFAULT 'standard'",
+        "model": "ALTER TABLE tasks ADD COLUMN model VARCHAR(64) NOT NULL DEFAULT ''",
+        "tokens_in": "ALTER TABLE tasks ADD COLUMN tokens_in INT NOT NULL DEFAULT 0",
+        "tokens_out": "ALTER TABLE tasks ADD COLUMN tokens_out INT NOT NULL DEFAULT 0",
+        "cost_cny": "ALTER TABLE tasks ADD COLUMN cost_cny FLOAT NOT NULL DEFAULT 0",
+    }
     try:
-        cols = [c["name"] for c in inspect(engine).get_columns("tasks")]
-        if "mode" not in cols:
-            with engine.begin() as c:
-                c.exec_driver_sql(
-                    "ALTER TABLE tasks ADD COLUMN mode VARCHAR(16) NOT NULL DEFAULT 'standard'")
-            print("schema: tasks.mode 已添加", flush=True)
+        cols = {c["name"] for c in inspect(engine).get_columns("tasks")}
+        for name, sql in stmts.items():
+            if name not in cols:
+                with engine.begin() as c:
+                    c.exec_driver_sql(sql)
+                print(f"schema: tasks.{name} 已添加", flush=True)
     except Exception as e:
         print(f"schema ensure error: {e}", flush=True)
 
@@ -152,6 +164,19 @@ def translate_audit(rec: dict) -> dict | None:
     kind = rec.get("kind")
     if kind == "task_start":
         return {"type": "status", "text": "管家开始执行"}
+    if kind == "delta":
+        text = str(rec.get("text") or "")
+        return {"type": "delta", "text": text} if text else None
+    if kind == "plan":
+        return {"type": "plan", "todos": rec.get("todos") or []}
+    if kind in ("verify_nudge", "todo_nudge"):
+        return {"type": "status", "text": "自检/计划检查中…"}
+    if kind == "usage":
+        return {"type": "usage", "tokens_in": rec.get("tokens_in", 0),
+                "tokens_out": rec.get("tokens_out", 0),
+                "cost_cny": rec.get("cost_cny", 0)}
+    if kind == "canceled":
+        return {"type": "status", "text": "任务已取消"}
     if kind == "model":
         tools = rec.get("tool_calls") or []
         text = (rec.get("content") or "").strip()
@@ -190,6 +215,10 @@ def persist_result(task_id: str, data: dict):
         task.error = data.get("error")
         task.steps = int(data.get("steps") or 0)
         task.elapsed_sec = float(data.get("elapsed_sec") or 0)
+        task.model = str(data.get("model") or "")
+        task.tokens_in = int(data.get("tokens_in") or 0)
+        task.tokens_out = int(data.get("tokens_out") or 0)
+        task.cost_cny = float(data.get("cost_cny") or 0)
         task.finished_at = now()
         if task.status == "done":
             content = str(data.get("result") or "")
@@ -300,6 +329,18 @@ def post_message(cid: str, payload: dict, _=Depends(auth), s: Session = Depends(
     return {"task_id": task_id, "conversation_id": cid}
 
 
+# ---------------- 取消任务 ----------------
+@app.post("/api/tasks/{task_id}/cancel")
+def cancel_task(task_id: str, _=Depends(auth)):
+    try:
+        CANCEL.mkdir(parents=True, exist_ok=True)
+        (CANCEL / f"{task_id}.json").write_text(
+            json.dumps({"ts": time.time()}), encoding="utf-8")
+    except Exception as e:
+        raise HTTPException(500, f"cancel failed: {e}")
+    return {"ok": True, "task_id": task_id}
+
+
 # ---------------- SSE 进度 ----------------
 @app.get("/api/tasks/{task_id}/events")
 async def task_events(task_id: str, request: Request, _=Depends(auth_sse)):
@@ -339,7 +380,12 @@ async def task_events(task_id: str, request: Request, _=Depends(auth_sse)):
                                "result": data.get("result"),
                                "error": data.get("error"),
                                "steps": data.get("steps"),
-                               "elapsed_sec": data.get("elapsed_sec")})
+                               "elapsed_sec": data.get("elapsed_sec"),
+                               "model": data.get("model"),
+                               "tokens_in": data.get("tokens_in"),
+                               "tokens_out": data.get("tokens_out"),
+                               "cost_cny": data.get("cost_cny"),
+                               "plan": data.get("plan") or []})
                     break
             if time.time() - started > 900:
                 yield sse({"type": "timeout", "task_id": task_id})

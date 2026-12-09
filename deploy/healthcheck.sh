@@ -138,6 +138,13 @@ chk "egress 同步定时器运行中" 'systemctl is-active --quiet sm-egress-syn
 chk "管家规则引用当前服务实例" '/usr/sbin/nft list chain inet sm_egress out | grep -q "sm-butler.service"'
 
 echo
+echo "[12] 管家 v2 能力"
+chk "技能目录存在" 'test -d /srv/serverManager/skills'
+chk "技能文件 >= 4 个" '[ "$(ls /srv/serverManager/skills/*.md 2>/dev/null | wc -l)" -ge 4 ]'
+chk "任务取消目录存在" 'test -d /srv/agentbox/cancel'
+chk "管家 v2 标识" 'grep -q "管家 v2" /srv/serverManager/agent/butler.py'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)

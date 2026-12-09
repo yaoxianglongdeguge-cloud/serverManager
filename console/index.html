@@ -46,6 +46,13 @@
   #thinking .step { padding:2px 0; }
   #thinking .ok { color:var(--ok); }
   #thinking .err { color:var(--err); }
+  #plan { margin:8px 12px 0; padding:8px 10px; background:#0b1a2e; border:1px solid var(--line);
+          border-radius:10px; font-size:12px; color:var(--dim); display:none; max-height:140px;
+          overflow:auto; flex:0 0 auto; }
+  #plan .item { padding:2px 0; }
+  #plan .done { color:var(--ok); text-decoration:line-through; opacity:.75; }
+  #plan .prog { color:#f59e0b; }
+  .msg.streaming { opacity:.9; border-style:dashed; }
   #composer { display:flex; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom));
               background:var(--panel); border-top:1px solid var(--line); flex:0 0 auto; }
   #composer textarea { flex:1; min-width:0; resize:none; height:44px; max-height:120px;
@@ -95,12 +102,14 @@
   <div id="backdrop"></div>
   <div id="side"><div id="convlist"></div></div>
   <div id="chat">
+    <div id="plan"></div>
     <div id="messages"></div>
     <div id="thinking"></div>
     <div id="composer">
       <button class="ghost" id="btnMode" title="切换权限模式：标准 / 完全">标准</button>
       <textarea id="input" placeholder="给管家发消息…" rows="1"></textarea>
       <button id="btnSend">发送</button>
+      <button class="ghost" id="btnCancel" style="display:none">停止</button>
     </div>
   </div>
 </div>
@@ -110,6 +119,30 @@ const $ = s => document.querySelector(s);
 let token = localStorage.getItem('sm_token') || '';
 let currentConv = null;
 let streaming = false;
+let currentTaskId = null;
+let streamEl = null;
+let lastUsage = null;
+
+function renderPlan(todos) {
+  const box = $('#plan');
+  if (!todos || !todos.length) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  box.innerHTML = '';
+  for (const t of todos) {
+    const d = document.createElement('div');
+    d.className = 'item' + (t.status === 'completed' ? ' done' : (t.status === 'in_progress' ? ' prog' : ''));
+    const glyph = t.status === 'completed' ? '☑' : (t.status === 'in_progress' ? '◐' : '☐');
+    d.textContent = glyph + ' ' + t.content;
+    box.appendChild(d);
+  }
+}
+function ensureStreamEl() {
+  if (streamEl) return streamEl;
+  streamEl = document.createElement('div');
+  streamEl.className = 'msg assistant streaming';
+  $('#messages').appendChild(streamEl);
+  return streamEl;
+}
 let mode = localStorage.getItem('sm_mode') || 'standard';
 
 function showViewport() {
@@ -204,6 +237,20 @@ async function streamTask(taskId) {
   }
 }
 function handleEvent(ev) {
+  if (ev.type === 'delta') {
+    const el = ensureStreamEl();
+    el.textContent = (el.textContent + ev.text).slice(-6000);
+    $('#messages').scrollTop = 1e9;
+    return;
+  }
+  if (ev.type === 'plan') {
+    renderPlan(ev.todos);
+    return;
+  }
+  if (ev.type === 'usage') {
+    lastUsage = ev;
+    return;
+  }
   if (ev.type === 'thinking') {
     const t = (ev.text || '').slice(0, 120);
     thinkingLine('🤔 ' + (t || ('调用工具：' + (ev.tools || []).join(', '))));
@@ -212,10 +259,17 @@ function handleEvent(ev) {
   } else if (ev.type === 'status') {
     thinkingLine('▶ ' + ev.text);
   } else if (ev.type === 'done') {
+    if (streamEl) { streamEl.remove(); streamEl = null; }
     const content = ev.status === 'done' ? (ev.result || '(空)')
       : ('任务失败：' + (ev.error || ev.result || ev.status));
     bubble('assistant', content);
-    thinkingLine('完成：' + ev.status + '，耗时 ' + (ev.elapsed_sec ?? '?') + 's');
+    if (ev.plan && ev.plan.length) renderPlan(ev.plan.map(t => ({...t, status: 'completed'})));
+    const u = ev.tokens_in != null
+      ? `，模型 ${ev.model || '?'}，tokens ${ev.tokens_in}/${ev.tokens_out}，约 ¥${ev.cost_cny ?? 0}`
+      : '';
+    thinkingLine('完成：' + ev.status + '，耗时 ' + (ev.elapsed_sec ?? '?') + 's' + u);
+    currentTaskId = null;
+    $('#btnCancel').style.display = 'none';
     loadConversations();
   } else if (ev.type === 'timeout') {
     thinkingLine('⏱ 超时未完成', 'err');
@@ -226,16 +280,22 @@ async function send() {
   if (!text || streaming || !currentConv) return;
   streaming = true; $('#btnSend').disabled = true;
   $('#input').value = ''; $('#input').style.height = '44px';
+  streamEl = null; lastUsage = null;
+  $('#plan').innerHTML = ''; $('#plan').style.display = 'none';
   bubble('user', text);
   $('#thinking').innerHTML = ''; $('#thinking').style.display = 'block';
   try {
     const r = await api('/api/conversations/' + currentConv + '/messages',
       {method: 'POST', body: JSON.stringify({text, mode})});
+    currentTaskId = r.task_id;
+    $('#btnCancel').style.display = 'inline-block';
     await streamTask(r.task_id);
   } catch (e) {
     thinkingLine('出错：' + e.message, 'err');
   } finally {
     streaming = false; $('#btnSend').disabled = false;
+    $('#btnCancel').style.display = 'none';
+    currentTaskId = null;
   }
 }
 
@@ -258,6 +318,13 @@ function updateModeBtn() {
   b.style.color = mode === 'full' ? '#f59e0b' : '';
   b.style.borderColor = mode === 'full' ? '#f59e0b' : '';
 }
+$('#btnCancel').onclick = async () => {
+  if (!currentTaskId) return;
+  try {
+    await api('/api/tasks/' + currentTaskId + '/cancel', {method: 'POST'});
+    thinkingLine('已请求取消…', 'err');
+  } catch (e) { thinkingLine('取消失败：' + e.message, 'err'); }
+};
 $('#btnMode').onclick = () => {
   mode = mode === 'full' ? 'standard' : 'full';
   localStorage.setItem('sm_mode', mode);
