@@ -48,6 +48,31 @@ serverManager/
 
 **白名单**：`ALLOW_ANY_HOSTS`（当前仅 `api.deepseek.com`；以后把云 hub 域名加进去）。
 
+## 记忆层（SQLite）
+
+数据库：`/srv/agentbox/memory/memory.db`
+
+| 表 | 内容 |
+|---|---|
+| `facts` | 长期事实：`key` 唯一、`value`、`tag`、`source`、`trust`（1=可信 / 0=外部不可信）、时间 |
+| `tasks` | 任务历史：任务、状态、结果摘要、步数、耗时 |
+
+- 每次任务结束自动写入一条 `tasks` 记录；
+- 每次任务开始自动注入「最近 3 条任务摘要 + 命中的可信事实」（上限约 1800 字符，避免撑爆上下文）；
+- 工具：`remember(key, value, tag, trusted)`、`recall(query, limit)`、`forget(key)`；
+- 安全：只注入 `trust=1` 的事实；网页等外部内容用 `trusted=false` 存，不会自动注入，也不能冒充可信事实；
+- **不存**密码、API Key、Token、私钥。
+
+验证示例：
+
+```bash
+python3 /srv/serverManager/agent/sm_task.py "记住：集群节点 A 是 10.66.66.2，角色是管家，系统 Debian 13，标签 cluster"
+python3 /srv/serverManager/agent/sm_task.py "集群里有哪些节点？"          # 应能答出 A
+python3 /srv/serverManager/agent/sm_task.py "我上一条任务是什么？"        # 应能说出上一条任务
+```
+
+自检脚本的 `[7] 记忆层` 会做一次 remember/recall/forget 回路测试。
+
 ## 安装
 
 ```bash

@@ -21,6 +21,7 @@ install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0750 /srv/agentbox/work
 install -d -o "$AGENT_USER" -g "$GROUP" -m 2770 /srv/agentbox/inbox
 install -d -o "$AGENT_USER" -g "$GROUP" -m 2770 /srv/agentbox/outbox
 install -d -o "$AGENT_USER" -g "$GROUP" -m 2750 /srv/agentbox/audit
+install -d -o "$AGENT_USER" -g "$GROUP" -m 2750 /srv/agentbox/memory
 install -d -o "$AGENT_USER" -g "$GROUP" -m 2770 /srv/agentbox/inbox/processed
 # 让 sm 组成员（mryao）能穿过 /srv/agentbox 访问 inbox/outbox/audit
 chgrp "$GROUP" /srv/agentbox

@@ -67,7 +67,30 @@ chk "git 仓库分支为 main" "git -C /srv/serverManager rev-parse --abbrev-ref
 chk "git 工作区干净（可选）" "test -z \"\$(git -C /srv/serverManager status --porcelain)\""
 
 echo
-echo "[7] API Key 隔离（需要 root）"
+echo "[7] 记忆层"
+chk "记忆库文件存在" "[ -f /srv/agentbox/memory/memory.db ]"
+tmpdb=$(mktemp -u /tmp/sm-mem-test.XXXXXX.db)
+mem_out=$(SM_MEMORY_DB="$tmpdb" python3 - <<'PY' 2>&1
+import sys
+sys.path.insert(0, "/srv/serverManager/agent")
+import memory
+memory.init()
+memory.remember("test:key", "测试值", "test")
+r = memory.recall("测试值")
+assert r["facts"], r
+memory.forget("test:key")
+print("MEMORY_OK")
+PY
+)
+rm -f "$tmpdb" "$tmpdb-wal" "$tmpdb-shm" 2>/dev/null
+if echo "$mem_out" | grep -q MEMORY_OK; then
+  ok "记忆层读写（remember/recall/forget 回路）"
+else
+  bad "记忆层读写（remember/recall/forget 回路）" "$(echo "$mem_out" | tail -1 | head -c 120)"
+fi
+
+echo
+echo "[8] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)
   pp=$(systemctl show -p MainPID --value sm-proxy)
