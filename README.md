@@ -217,3 +217,31 @@ Android App ──HTTPS──▶ 云 39.96.200.248（Caddy + TLS，待建）
 - 排障：`systemctl status sm-tunnel`、`sudo journalctl -u sm-tunnel -f`；云上 `ss -lnt | grep 8444`
 
 > 注意：后端监听端口约定为 Debian `127.0.0.1:5180`；云上 ufw 在 Caddy 就绪后追加放行 8443。
+
+## P1：Console 消息服务（Debian 侧）
+
+- 服务：`sm-console.service`（用户 `smweb`），监听 `127.0.0.1:5180`（TLS 自签名）
+- 公网入口：`https://39.96.200.248:8443/`（云 sshd 端口转发 → 隧道 → 本服务，云上零额外进程）
+- 数据：Debian MySQL `servermanager` 库（`conversations` / `messages` / `tasks`）
+- 鉴权：Bearer token = `/etc/serverManager/console.env` 的 `SM_CONSOLE_TOKEN`
+- 手机端：内置聊天 Web 界面（后续 Android WebView 壳直接加载该地址；需信任自签名证书）
+
+### API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/` | 聊天 Web 界面 |
+| GET | `/api/health` | 健康检查（无需鉴权） |
+| POST | `/api/conversations` | 新建会话 |
+| GET | `/api/conversations` | 会话列表 |
+| GET | `/api/conversations/{id}/messages` | 历史消息 |
+| POST | `/api/conversations/{id}/messages` | 发消息（自动投递给管家） |
+| GET | `/api/tasks/{task_id}/events` | SSE：实时思考过程 + 最终结果 |
+
+### 运维
+
+```bash
+systemctl status sm-console sm-tunnel sm-butler
+sudo journalctl -u sm-console -f
+sudo grep SM_CONSOLE_TOKEN /etc/serverManager/console.env   # 查看访问令牌
+```

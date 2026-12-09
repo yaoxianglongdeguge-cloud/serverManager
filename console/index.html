@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>serverManager</title>
+<style>
+  :root { --bg:#0f172a; --panel:#1e293b; --line:#334155; --text:#e2e8f0; --dim:#94a3b8;
+          --accent:#38bdf8; --user:#1d4ed8; --ok:#22c55e; --err:#ef4444; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font-family:-apple-system,"Segoe UI","PingFang SC","Noto Sans CJK SC",sans-serif;
+         background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:8px; padding:10px 12px; background:var(--panel);
+           border-bottom:1px solid var(--line); flex:0 0 auto; }
+  header .title { font-weight:600; flex:1; }
+  .badge { font-size:12px; color:var(--dim); }
+  button { background:var(--accent); color:#082f49; border:0; border-radius:10px; padding:8px 12px;
+           font-size:14px; font-weight:600; }
+  button.ghost { background:transparent; color:var(--dim); border:1px solid var(--line); }
+  #main { flex:1; display:flex; min-height:0; }
+  #side { width:34%; max-width:320px; border-right:1px solid var(--line); display:flex;
+          flex-direction:column; min-width:0; }
+  #convlist { overflow:auto; flex:1; }
+  .conv { padding:10px 12px; border-bottom:1px solid #24324a; cursor:pointer; }
+  .conv.active { background:#172554; }
+  .conv .t { font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .conv .p { font-size:12px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #chat { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #messages { flex:1; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:88%; padding:9px 12px; border-radius:12px; white-space:pre-wrap;
+         word-break:break-word; font-size:15px; line-height:1.45; }
+  .msg.user { align-self:flex-end; background:var(--user); }
+  .msg.assistant { align-self:flex-start; background:var(--panel); border:1px solid var(--line); }
+  .msg .meta { font-size:11px; color:var(--dim); margin-top:6px; }
+  #thinking { margin:0 12px 8px; padding:8px 10px; background:#111c30; border:1px dashed var(--line);
+              border-radius:10px; font-size:12px; color:var(--dim); max-height:150px; overflow:auto;
+              display:none; }
+  #thinking .step { padding:2px 0; }
+  #thinking .ok { color:var(--ok); }
+  #thinking .err { color:var(--err); }
+  #composer { display:flex; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom));
+              background:var(--panel); border-top:1px solid var(--line); flex:0 0 auto; }
+  #composer textarea { flex:1; resize:none; height:44px; max-height:120px; padding:10px 12px;
+        border-radius:12px; border:1px solid var(--line); background:#0b1220; color:var(--text);
+        font-size:15px; font-family:inherit; }
+  #login { padding:20px; display:flex; flex-direction:column; gap:12px; max-width:420px; margin:40px auto; }
+  #login input { padding:12px; border-radius:10px; border:1px solid var(--line);
+                 background:#0b1220; color:var(--text); font-size:15px; }
+  .hint { font-size:12px; color:var(--dim); }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">serverManager <span class="badge" id="status">未登录</span></div>
+  <button class="ghost" id="btnNew">新会话</button>
+  <button class="ghost" id="btnLogout">退出</button>
+</header>
+
+<div id="login">
+  <div>输入访问令牌（在 Debian 的 <code>/etc/serverManager/console.env</code> 里的 SM_CONSOLE_TOKEN）</div>
+  <input id="tokenInput" type="password" placeholder="访问令牌" autocomplete="off">
+  <button id="btnLogin">进入</button>
+  <div class="hint" id="loginHint"></div>
+</div>
+
+<div id="main" class="hidden">
+  <div id="side"><div id="convlist"></div></div>
+  <div id="chat">
+    <div id="messages"></div>
+    <div id="thinking"></div>
+    <div id="composer">
+      <textarea id="input" placeholder="给管家发消息…" rows="1"></textarea>
+      <button id="btnSend">发送</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let token = localStorage.getItem('sm_token') || '';
+let currentConv = null;
+let streaming = false;
+
+function api(path, opts = {}) {
+  opts.headers = Object.assign({'Authorization': 'Bearer ' + token,
+                                'Content-Type': 'application/json'}, opts.headers || {});
+  return fetch(path, opts).then(async r => {
+    if (r.status === 401) { logout(); throw new Error('unauthorized'); }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  });
+}
+function setStatus(t) { $('#status').textContent = t; }
+function logout() {
+  token = ''; localStorage.removeItem('sm_token');
+  $('#main').classList.add('hidden'); $('#login').classList.remove('hidden');
+  setStatus('未登录');
+}
+function esc(s) { return (s || '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+async function loadConversations() {
+  const list = await api('/api/conversations');
+  const box = $('#convlist'); box.innerHTML = '';
+  for (const c of list) {
+    const d = document.createElement('div');
+    d.className = 'conv' + (c.id === currentConv ? ' active' : '');
+    d.innerHTML = `<div class="t">${esc(c.title)}</div><div class="p">${esc(c.preview)}</div>`;
+    d.onclick = () => openConversation(c.id);
+    box.appendChild(d);
+  }
+  if (!currentConv && list.length) openConversation(list[0].id);
+}
+async function newConversation() {
+  const c = await api('/api/conversations', {method: 'POST', body: JSON.stringify({title: '新会话'})});
+  currentConv = c.id; renderMessages([]); loadConversations();
+}
+async function openConversation(id) {
+  currentConv = id;
+  const msgs = await api('/api/conversations/' + id + '/messages');
+  renderMessages(msgs);
+  loadConversations();
+}
+function bubble(role, content) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + role;
+  d.textContent = content;
+  $('#messages').appendChild(d);
+  $('#messages').scrollTop = 1e9;
+  return d;
+}
+function renderMessages(msgs) {
+  $('#messages').innerHTML = '';
+  for (const m of msgs) bubble(m.role === 'user' ? 'user' : 'assistant', m.content);
+  $('#thinking').style.display = 'none';
+}
+function thinkingLine(text, cls) {
+  const t = $('#thinking');
+  t.style.display = 'block';
+  const d = document.createElement('div');
+  d.className = 'step ' + (cls || '');
+  d.textContent = text;
+  t.appendChild(d);
+  t.scrollTop = 1e9;
+}
+async function streamTask(taskId) {
+  const resp = await fetch('/api/tasks/' + taskId + '/events', {
+    headers: {'Authorization': 'Bearer ' + token}
+  });
+  if (!resp.ok || !resp.body) throw new Error('SSE HTTP ' + resp.status);
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, {stream: true});
+    let idx;
+    while ((idx = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
+      for (const line of chunk.split('\n')) {
+        if (!line.startsWith('data: ')) continue;
+        let ev; try { ev = JSON.parse(line.slice(6)); } catch (e) { continue; }
+        handleEvent(ev);
+      }
+    }
+  }
+}
+function handleEvent(ev) {
+  if (ev.type === 'thinking') {
+    const t = (ev.text || '').slice(0, 120);
+    thinkingLine('🤔 ' + (t || ('调用工具：' + (ev.tools || []).join(', '))));
+  } else if (ev.type === 'tool') {
+    thinkingLine((ev.ok ? '✅ ' : '❌ ') + ev.name + '  ' + (ev.summary || ''), ev.ok ? 'ok' : 'err');
+  } else if (ev.type === 'status') {
+    thinkingLine('▶ ' + ev.text);
+  } else if (ev.type === 'done') {
+    const content = ev.status === 'done' ? (ev.result || '(空)')
+      : ('任务失败：' + (ev.error || ev.result || ev.status));
+    bubble('assistant', content);
+    thinkingLine('完成：' + ev.status + '，耗时 ' + (ev.elapsed_sec ?? '?') + 's');
+    loadConversations();
+  } else if (ev.type === 'timeout') {
+    thinkingLine('⏱ 超时未完成', 'err');
+  }
+}
+async function send() {
+  const text = $('#input').value.trim();
+  if (!text || streaming || !currentConv) return;
+  streaming = true; $('#btnSend').disabled = true;
+  $('#input').value = '';
+  bubble('user', text);
+  $('#thinking').innerHTML = ''; $('#thinking').style.display = 'block';
+  try {
+    const r = await api('/api/conversations/' + currentConv + '/messages',
+      {method: 'POST', body: JSON.stringify({text})});
+    await streamTask(r.task_id);
+  } catch (e) {
+    thinkingLine('出错：' + e.message, 'err');
+  } finally {
+    streaming = false; $('#btnSend').disabled = false;
+  }
+}
+
+$('#btnLogin').onclick = async () => {
+  token = $('#tokenInput').value.trim();
+  if (!token) return;
+  try {
+    await api('/api/conversations');
+    localStorage.setItem('sm_token', token);
+    $('#login').classList.add('hidden'); $('#main').classList.remove('hidden');
+    setStatus('已连接');
+    await loadConversations();
+  } catch (e) { $('#loginHint').textContent = '令牌无效或服务未启动：' + e.message; }
+};
+$('#btnLogout').onclick = logout;
+$('#btnNew').onclick = newConversation;
+$('#btnSend').onclick = send;
+$('#input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+$('#input').addEventListener('input', () => {
+  const el = $('#input'); el.style.height = '44px'; el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+});
+
+(async function init() {
+  if (!token) return;
+  try {
+    await api('/api/conversations');
+    $('#login').classList.add('hidden'); $('#main').classList.remove('hidden');
+    setStatus('已连接'); await loadConversations();
+  } catch (e) { logout(); }
+})();
+</script>
+</body>
+</html>

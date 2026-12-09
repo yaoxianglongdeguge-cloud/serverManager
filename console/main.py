@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""serverManager Console —— Debian 侧消息服务（P1）
+
+职责：
+- 监听 127.0.0.1:5180（TLS 自签名；云 sshd 把公网 8443 转发到这里）
+- 会话/消息/任务数据存本地 MySQL（库 servermanager）
+- 把用户消息投递给本地管家（写 /srv/agentbox/inbox），读 outbox 拿结果
+- 通过 SSE 实时推送「思考过程」（tail /srv/agentbox/audit/<task>.jsonl）
+- 同时提供手机端聊天 Web 界面（Android WebView 壳会加载它）
+
+安全：
+- 仅监听 127.0.0.1，公网只能经云转发到达
+- Bearer token（/etc/serverManager/console.env，600 root）
+- 用户 smweb：只能写 /srv/agentbox，没有 sudo/外网
+"""
+import asyncio
+import json
+import os
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from sqlalchemy import (BigInteger, DateTime, Float, Integer, String, Text,
+                        create_engine, select)
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+# ---------------- 配置 ----------------
+def env(k: str, d: str = "") -> str:
+    return os.environ.get(k, d)
+
+
+SM_ROOT = Path(env("SM_ROOT", "/srv/agentbox"))
+INBOX = SM_ROOT / "inbox"
+OUTBOX = SM_ROOT / "outbox"
+AUDIT = SM_ROOT / "audit"
+WEB_DIR = Path(env("SM_WEB_DIR", str(Path(__file__).resolve().parent)))
+TOKEN = env("SM_CONSOLE_TOKEN")
+if not TOKEN:
+    raise SystemExit("FATAL: SM_CONSOLE_TOKEN 未配置")
+
+DB_URL = (
+    f"mysql+pymysql://{env('SM_DB_USER')}:{env('SM_DB_PASSWORD')}@localhost/"
+    f"{env('SM_DB_NAME')}?unix_socket={env('SM_DB_SOCKET', '/tmp/mysql.sock')}"
+    f"&charset=utf8mb4"
+)
+engine = create_engine(DB_URL, pool_pre_ping=True, pool_recycle=1800)
+SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(String(40), index=True)
+    role: Mapped[str] = mapped_column(String(16))  # user / assistant
+    content: Mapped[str] = mapped_column(Text)
+    task_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(String(40), index=True)
+    prompt: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(24), default="queued")
+    result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    steps: Mapped[int] = mapped_column(Integer, default=0)
+    elapsed_sec: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+Base.metadata.create_all(engine)
+
+app = FastAPI(title="serverManager Console", docs_url=None, redoc_url=None)
+
+
+# ---------------- 鉴权 ----------------
+def check_token(authorization: str | None, token_q: str | None) -> bool:
+    candidate = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        candidate = authorization[7:].strip()
+    if not candidate and token_q:
+        candidate = token_q.strip()
+    return bool(candidate) and candidate == TOKEN
+
+
+def auth(authorization: str | None = Header(default=None)):
+    if not check_token(authorization, None):
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+
+def auth_sse(authorization: str | None = Header(default=None),
+             token: str | None = Query(default=None)):
+    if not check_token(authorization, token):
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+
+def db() -> Session:
+    s = SessionLocal()
+    try:
+        yield s
+        s.commit()
+    finally:
+        s.close()
+
+
+# ---------------- 工具函数 ----------------
+def sse(obj: dict) -> str:
+    return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
+
+
+def translate_audit(rec: dict) -> dict | None:
+    kind = rec.get("kind")
+    if kind == "task_start":
+        return {"type": "status", "text": "管家开始执行"}
+    if kind == "model":
+        tools = rec.get("tool_calls") or []
+        text = (rec.get("content") or "").strip()
+        out = {"type": "thinking", "step": rec.get("step")}
+        if text:
+            out["text"] = text[:300]
+        if tools:
+            out["tools"] = tools
+        return out
+    if kind == "tool":
+        name = rec.get("name")
+        args = rec.get("args") or {}
+        summary = ""
+        if name == "shell":
+            summary = str(args.get("command", ""))[:120]
+        elif name in ("read_file", "write_file", "list_dir"):
+            summary = str(args.get("path", ""))[:120]
+        elif name == "http_fetch":
+            summary = f"{args.get('method', 'GET')} {str(args.get('url', ''))[:100]}"
+        elif name in ("remember", "recall", "forget"):
+            summary = str(args.get("key") or args.get("query") or "")[:100]
+        res = rec.get("result") or {}
+        ok = not (isinstance(res, dict) and res.get("error"))
+        return {"type": "tool", "name": name, "summary": summary, "ok": ok,
+                "output": (json.dumps(res, ensure_ascii=False)[:400])}
+    return None
+
+
+def persist_result(task_id: str, data: dict):
+    with SessionLocal() as s:
+        task = s.get(Task, task_id)
+        if not task:
+            return
+        task.status = str(data.get("status") or "unknown")
+        task.result = data.get("result")
+        task.error = data.get("error")
+        task.steps = int(data.get("steps") or 0)
+        task.elapsed_sec = float(data.get("elapsed_sec") or 0)
+        task.finished_at = now()
+        if task.status == "done":
+            content = str(data.get("result") or "")
+        else:
+            content = "任务失败：" + str(data.get("error") or data.get("result") or "")
+        exists = s.scalars(select(Message).where(
+            Message.task_id == task_id, Message.role == "assistant")).first()
+        if not exists:
+            s.add(Message(conversation_id=task.conversation_id, role="assistant",
+                          content=content, task_id=task_id))
+        conv = s.get(Conversation, task.conversation_id)
+        if conv:
+            conv.updated_at = now()
+        s.commit()
+
+
+def build_prompt(s: Session, cid: str, text: str) -> str:
+    rows = list(s.scalars(
+        select(Message).where(Message.conversation_id == cid)
+        .order_by(Message.id.desc()).limit(6)))
+    rows.reverse()
+    if not rows:
+        return text
+    ctx = []
+    for m in rows:
+        prefix = "用户" if m.role == "user" else "管家"
+        ctx.append(f"{prefix}: {m.content.strip()[:500]}")
+    return "【本会话最近对话】\n" + "\n".join(ctx) + "\n\n【当前消息】\n" + text
+
+
+# ---------------- 页面 ----------------
+@app.get("/", response_class=HTMLResponse)
+def index():
+    html_file = WEB_DIR / "index.html"
+    if not html_file.exists():
+        return HTMLResponse("<h1>serverManager Console</h1><p>UI 未安装</p>")
+    return HTMLResponse(html_file.read_text(encoding="utf-8"))
+
+
+@app.get("/api/health")
+def health():
+    try:
+        with engine.connect() as c:
+            c.exec_driver_sql("SELECT 1")
+        db_ok = True
+    except Exception:
+        db_ok = False
+    return {"ok": True, "service": "serverManager-console", "db": db_ok,
+            "inbox_writable": os.access(INBOX, os.W_OK), "ts": time.time()}
+
+
+# ---------------- 会话 ----------------
+@app.post("/api/conversations")
+def create_conversation(payload: dict | None = None, _=Depends(auth), s: Session = Depends(db)):
+    cid = uuid.uuid4().hex[:16]
+    title = str((payload or {}).get("title") or "新会话")[:200]
+    s.add(Conversation(id=cid, title=title, created_at=now(), updated_at=now()))
+    s.commit()
+    return {"id": cid, "title": title}
+
+
+@app.get("/api/conversations")
+def list_conversations(_=Depends(auth), s: Session = Depends(db)):
+    rows = list(s.scalars(select(Conversation).order_by(Conversation.updated_at.desc()).limit(50)))
+    out = []
+    for c in rows:
+        last = s.scalars(select(Message).where(Message.conversation_id == c.id)
+                         .order_by(Message.id.desc()).limit(1)).first()
+        out.append({"id": c.id, "title": c.title,
+                    "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+                    "preview": (last.content[:80] if last else "")})
+    return out
+
+
+@app.get("/api/conversations/{cid}/messages")
+def list_messages(cid: str, _=Depends(auth), s: Session = Depends(db)):
+    rows = list(s.scalars(select(Message).where(Message.conversation_id == cid)
+                          .order_by(Message.id.asc()).limit(200)))
+    return [{"id": m.id, "role": m.role, "content": m.content,
+             "task_id": m.task_id,
+             "created_at": m.created_at.isoformat() if m.created_at else None} for m in rows]
+
+
+@app.post("/api/conversations/{cid}/messages")
+def post_message(cid: str, payload: dict, _=Depends(auth), s: Session = Depends(db)):
+    text = str((payload or {}).get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "empty text")
+    conv = s.get(Conversation, cid)
+    if not conv:
+        raise HTTPException(404, "conversation not found")
+    prompt = build_prompt(s, cid, text)
+    task_id = "web-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    s.add(Message(conversation_id=cid, role="user", content=text, task_id=task_id))
+    s.add(Task(id=task_id, conversation_id=cid, prompt=prompt, status="queued"))
+    if conv.title in ("", "新会话"):
+        conv.title = text[:40]
+    conv.updated_at = now()
+    s.commit()
+    INBOX.mkdir(parents=True, exist_ok=True)
+    (INBOX / f"{task_id}.json").write_text(
+        json.dumps({"id": task_id, "task": prompt, "source": "web"}, ensure_ascii=False),
+        encoding="utf-8")
+    return {"task_id": task_id, "conversation_id": cid}
+
+
+# ---------------- SSE 进度 ----------------
+@app.get("/api/tasks/{task_id}/events")
+async def task_events(task_id: str, request: Request, _=Depends(auth_sse)):
+    audit_path = AUDIT / f"{task_id}.jsonl"
+    outbox_path = OUTBOX / f"{task_id}.json"
+
+    async def gen():
+        seen = 0
+        started = time.time()
+        yield sse({"type": "accepted", "task_id": task_id})
+        while True:
+            if await request.is_disconnected():
+                break
+            if audit_path.exists():
+                try:
+                    lines = audit_path.read_text(encoding="utf-8").splitlines()
+                except Exception:
+                    lines = []
+                for line in lines[seen:]:
+                    seen += 1
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    ev = translate_audit(rec)
+                    if ev:
+                        yield sse(ev)
+            if outbox_path.exists():
+                try:
+                    data = json.loads(outbox_path.read_text(encoding="utf-8"))
+                except Exception:
+                    data = None
+                if data:
+                    persist_result(task_id, data)
+                    yield sse({"type": "done", "task_id": task_id,
+                               "status": data.get("status"),
+                               "result": data.get("result"),
+                               "error": data.get("error"),
+                               "steps": data.get("steps"),
+                               "elapsed_sec": data.get("elapsed_sec")})
+                    break
+            if time.time() - started > 900:
+                yield sse({"type": "timeout", "task_id": task_id})
+                break
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})

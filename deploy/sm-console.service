@@ -1,0 +1,33 @@
+[Unit]
+Description=serverManager Console (Debian message service, TLS 127.0.0.1:5180)
+Documentation=file:///srv/serverManager/README.md
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=smweb
+Group=smweb
+WorkingDirectory=/srv/serverManager
+EnvironmentFile=/etc/serverManager/console.env
+Environment=SM_WEB_DIR=/srv/serverManager/console
+ExecStart=/opt/smweb-venv/bin/uvicorn console.main:app \
+    --host 127.0.0.1 --port 5180 \
+    --ssl-keyfile /etc/serverManager/tls/key.pem \
+    --ssl-certfile /etc/serverManager/tls/cert.pem \
+    --app-dir /srv/serverManager \
+    --proxy-headers
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/srv/serverManager
+ReadWritePaths=/srv/agentbox
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
