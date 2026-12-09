@@ -106,6 +106,7 @@
     <div id="messages"></div>
     <div id="thinking"></div>
     <div id="composer">
+      <button class="ghost" id="btnReasoning" title="推理强度：fast / standard / deep">标准</button>
       <button class="ghost" id="btnMode" title="切换权限模式：标准 / 完全">标准</button>
       <textarea id="input" placeholder="给管家发消息…" rows="1"></textarea>
       <button id="btnSend">发送</button>
@@ -144,6 +145,7 @@ function ensureStreamEl() {
   return streamEl;
 }
 let mode = localStorage.getItem('sm_mode') || 'standard';
+let reasoning = localStorage.getItem('sm_reasoning') || 'standard';
 
 function showViewport() {
   const el = $('#vp');
@@ -265,7 +267,7 @@ function handleEvent(ev) {
     bubble('assistant', content);
     if (ev.plan && ev.plan.length) renderPlan(ev.plan.map(t => ({...t, status: 'completed'})));
     const u = ev.tokens_in != null
-      ? `，模型 ${ev.model || '?'}，tokens ${ev.tokens_in}/${ev.tokens_out}，约 ¥${ev.cost_cny ?? 0}`
+      ? `，模型 ${ev.model || '?'}（推理:${ev.reasoning || 'standard'}），tokens ${ev.tokens_in}/${ev.tokens_out}，约 ¥${ev.cost_cny ?? 0}`
       : '';
     thinkingLine('完成：' + ev.status + '，耗时 ' + (ev.elapsed_sec ?? '?') + 's' + u);
     currentTaskId = null;
@@ -286,7 +288,7 @@ async function send() {
   $('#thinking').innerHTML = ''; $('#thinking').style.display = 'block';
   try {
     const r = await api('/api/conversations/' + currentConv + '/messages',
-      {method: 'POST', body: JSON.stringify({text, mode})});
+      {method: 'POST', body: JSON.stringify({text, mode, reasoning})});
     currentTaskId = r.task_id;
     $('#btnCancel').style.display = 'inline-block';
     await streamTask(r.task_id);
@@ -325,6 +327,22 @@ $('#btnCancel').onclick = async () => {
     thinkingLine('已请求取消…', 'err');
   } catch (e) { thinkingLine('取消失败：' + e.message, 'err'); }
 };
+function updateReasoningBtn() {
+  const b = $('#btnReasoning');
+  if (!b) return;
+  const label = { fast: '快速', standard: '标准', deep: '深度' }[reasoning] || '标准';
+  b.textContent = '推理:' + label;
+  b.style.color = reasoning === 'deep' ? '#a78bfa' : (reasoning === 'fast' ? '#38bdf8' : '');
+  b.style.borderColor = reasoning === 'deep' ? '#a78bfa' : '';
+}
+$('#btnReasoning').onclick = () => {
+  const order = ['fast', 'standard', 'deep'];
+  reasoning = order[(order.indexOf(reasoning) + 1) % order.length];
+  localStorage.setItem('sm_reasoning', reasoning);
+  updateReasoningBtn();
+  thinkingLine('推理强度：' + ({ fast: '快速', standard: '标准', deep: '深度' }[reasoning]));
+};
+updateReasoningBtn();
 $('#btnMode').onclick = () => {
   mode = mode === 'full' ? 'standard' : 'full';
   localStorage.setItem('sm_mode', mode);

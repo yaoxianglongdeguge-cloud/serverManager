@@ -85,6 +85,7 @@ class Task(Base):
     prompt: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(24), default="queued")
     mode: Mapped[str] = mapped_column(String(16), default="standard")
+    reasoning: Mapped[str] = mapped_column(String(16), default="standard")
     model: Mapped[str] = mapped_column(String(64), default="")
     tokens_in: Mapped[int] = mapped_column(Integer, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, default=0)
@@ -104,6 +105,7 @@ def ensure_schema():
     """轻量迁移：给已有 tasks 表补列。"""
     stmts = {
         "mode": "ALTER TABLE tasks ADD COLUMN mode VARCHAR(16) NOT NULL DEFAULT 'standard'",
+        "reasoning": "ALTER TABLE tasks ADD COLUMN reasoning VARCHAR(16) NOT NULL DEFAULT 'standard'",
         "model": "ALTER TABLE tasks ADD COLUMN model VARCHAR(64) NOT NULL DEFAULT ''",
         "tokens_in": "ALTER TABLE tasks ADD COLUMN tokens_in INT NOT NULL DEFAULT 0",
         "tokens_out": "ALTER TABLE tasks ADD COLUMN tokens_out INT NOT NULL DEFAULT 0",
@@ -309,6 +311,9 @@ def post_message(cid: str, payload: dict, _=Depends(auth), s: Session = Depends(
     mode = str(payload.get("mode") or "standard").strip().lower()
     if mode not in ("standard", "full"):
         mode = "standard"
+    reasoning = str(payload.get("reasoning") or "standard").strip().lower()
+    if reasoning not in ("fast", "standard", "deep"):
+        reasoning = "standard"
     if not text:
         raise HTTPException(400, "empty text")
     conv = s.get(Conversation, cid)
@@ -317,14 +322,14 @@ def post_message(cid: str, payload: dict, _=Depends(auth), s: Session = Depends(
     prompt = build_prompt(s, cid, text)
     task_id = "web-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     s.add(Message(conversation_id=cid, role="user", content=text, task_id=task_id))
-    s.add(Task(id=task_id, conversation_id=cid, prompt=prompt, status="queued", mode=mode))
+    s.add(Task(id=task_id, conversation_id=cid, prompt=prompt, status="queued", mode=mode, reasoning=reasoning))
     if conv.title in ("", "新会话"):
         conv.title = text[:40]
     conv.updated_at = now()
     s.commit()
     INBOX.mkdir(parents=True, exist_ok=True)
     (INBOX / f"{task_id}.json").write_text(
-        json.dumps({"id": task_id, "task": prompt, "source": "web", "mode": mode}, ensure_ascii=False),
+        json.dumps({"id": task_id, "task": prompt, "source": "web", "mode": mode, "reasoning": reasoning}, ensure_ascii=False),
         encoding="utf-8")
     return {"task_id": task_id, "conversation_id": cid}
 
@@ -385,7 +390,8 @@ async def task_events(task_id: str, request: Request, _=Depends(auth_sse)):
                                "tokens_in": data.get("tokens_in"),
                                "tokens_out": data.get("tokens_out"),
                                "cost_cny": data.get("cost_cny"),
-                               "plan": data.get("plan") or []})
+                               "plan": data.get("plan") or [],
+                               "reasoning": data.get("reasoning") or ""})
                     break
             if time.time() - started > 900:
                 yield sse({"type": "timeout", "task_id": task_id})

@@ -145,6 +145,12 @@ chk "任务取消目录存在" 'test -d /srv/agentbox/cancel'
 chk "管家 v2 标识" 'grep -q "管家 v2" /srv/serverManager/agent/butler.py'
 
 echo
+echo "[13] 推理强度与预算"
+chk "三档推理配置存在" 'grep -q "REASONING_NOTE" /srv/serverManager/agent/butler.py'
+chk "费用预算配置存在" 'grep -q "BUDGET_STANDARD" /srv/serverManager/agent/butler.py'
+chk "disk_report 已注册" 'grep -q "disk_report.: tool_disk_report" /srv/serverManager/agent/butler.py'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)
