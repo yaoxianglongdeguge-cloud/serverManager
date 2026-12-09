@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 *.log
+sync.log
 .venv/
 venv/
 proxy.env
