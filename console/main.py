@@ -22,7 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
+                               StreamingResponse)
 from sqlalchemy import (BigInteger, DateTime, Float, Integer, String, Text,
                         create_engine, select)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -327,3 +328,14 @@ async def task_events(task_id: str, request: Request, _=Depends(auth_sse)):
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
                                       "X-Accel-Buffering": "no"})
+# ---------------- Android APK 下载 ----------------
+APK_PATH = Path(env("SM_APK_PATH",
+                    "/srv/serverManager/android/app/build/outputs/apk/debug/app-debug.apk"))
+
+
+@app.get("/download/app.apk")
+def download_apk():
+    if not APK_PATH.exists():
+        raise HTTPException(status_code=404, detail="APK 尚未构建")
+    return FileResponse(str(APK_PATH), media_type="application/vnd.android.package-archive",
+                        filename="serverManager.apk")
