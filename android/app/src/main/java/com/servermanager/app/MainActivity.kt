@@ -48,7 +48,7 @@ class MainActivity : Activity() {
             cacheMode = WebSettings.LOAD_NO_CACHE
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
-        web.setBackgroundColor(0xFF0F172A.toInt())
+        web.setBackgroundColor(0xFFFFFFFF.toInt())  // 浅色主题：避免加载时黑闪
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
