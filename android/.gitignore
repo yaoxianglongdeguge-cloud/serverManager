@@ -4,3 +4,6 @@ build/
 app/build/
 *.iml
 .idea/
+
+# 构建产物
+*.apk
