@@ -186,7 +186,19 @@ git -C C:\Users\mryao\Documents\serverManager pull --ff-only debian main
 | 沙箱网络过滤 | ✅ `IPAddressDeny=0.0.0.0/0 ::/0` + `IPAddressAllow=127.0.0.1 ::1`（只写 Allow 不生效，必须配 Deny） |
 
 
-## 云中转：反向隧道（P2 基础）
+## 云中转：极简端口转发（P2 基础）
+
+云服务器上**不安装任何转发服务**：直接用 sshd 的端口转发（systemd 托管的反向隧道）把
+`云:0.0.0.0:8443` 透传到 Debian `127.0.0.1:5180`，TLS 也由 Debian 的消息服务终结。
+云上内存增量约等于 0（只有 sshd + ufw）。
+
+- 云 sshd：`GatewayPorts clientspecified`；tunnel 用户 `permitlisten="0.0.0.0:8443"`（只能监听这一个端口）
+- 云 ufw：放行 `22`、`8443`
+- **阿里云安全组**：还需在控制台入方向放行 TCP `8443`（否则外网不通，实测只有 22 可达）
+- Debian 自签名证书：`/etc/serverManager/tls/`（IP SAN = 39.96.200.248），Android App 固定该证书
+
+### 旧说明（历史）
+）
 
 Debian 作为集群中心常驻在线，云服务器只做"消息出入口/转发"：
 
