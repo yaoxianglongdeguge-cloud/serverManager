@@ -185,63 +185,28 @@ git -C C:\Users\mryao\Documents\serverManager pull --ff-only debian main
 | 管家进程 env 是否含 API Key | ✅ 不含（Key 只在 `smproxy` 进程） |
 | 沙箱网络过滤 | ✅ `IPAddressDeny=0.0.0.0/0 ::/0` + `IPAddressAllow=127.0.0.1 ::1`（只写 Allow 不生效，必须配 Deny） |
 
+## 权限模式（标准 / 完全）
 
-## 云中转：极简端口转发（P2 基础）
+App 输入框左侧的「标准 / 完全权限」按钮可切换，任务会路由到对应管家：
 
-云服务器上**不安装任何转发服务**：直接用 sshd 的端口转发（systemd 托管的反向隧道）把
-`云:0.0.0.0:8443` 透传到 Debian `127.0.0.1:5180`，TLS 也由 Debian 的消息服务终结。
-云上内存增量约等于 0（只有 sshd + ufw）。
+| 模式 | 运行身份 | 能力 | 网络 |
+|---|---|---|---|
+| 标准（默认） | `agentbot`（沙箱） | 只读运维（systemctl status/journalctl/ss/df…）、工作区读写、只读上网 | 无外网，只能走 `http_fetch`（非白名单仅 GET/HEAD） |
+| 完全权限 | `root`（`sm-butler-full`） | 任意文件读写、`systemctl` 启停/重启、以 root 运行命令、装软件（经 `sm-admind` 的 apt） | **仍无外网**（cgroup 限制），联网必须走工具 |
 
-- 云 sshd：`GatewayPorts clientspecified`；tunnel 用户 `permitlisten="0.0.0.0:8443"`（只能监听这一个端口）
-- 云 ufw：放行 `22`、`8443`
-- **阿里云安全组**：还需在控制台入方向放行 TCP `8443`（否则外网不通，实测只有 22 可达）
-- Debian 自签名证书：`/etc/serverManager/tls/`（IP SAN = 39.96.200.248），Android App 固定该证书
+- 网络写能力始终受限：白名单域名（api.deepseek.com）任意方法，其它站点只读；shell/root 进程都拿不到外网。
+- `sm-admind`（root，unix socket `/run/sm-admind.sock`）只接受白名单 apt 动作，包名严格校验，全部写审计 `/var/log/sm-admind.jsonl`。
+- 标准管家与完全权限管家各自处理 `mode` 匹配的任务，审计记录在 `/srv/agentbox/audit/`。
+- App 端：切换按钮 → 任务 JSON 带 `mode` 字段 → 对应管家执行。
 
-### 旧说明（历史）
-）
+### 服务清单
 
-Debian 作为集群中心常驻在线，云服务器只做"消息出入口/转发"：
-
-```
-Android App ──HTTPS──▶ 云 39.96.200.248（Caddy + TLS，待建）
-                         │ 127.0.0.1:8444
-                         │ SSH 反向隧道（Debian 主动出站，systemd 托管）
-                         ▼
-                    Debian 127.0.0.1:5180（Console 后端，待建）
-```
-
-- Debian 服务：`sm-tunnel.service`（systemd，`Restart=always`，`ServerAliveInterval=30`，开机自启，resume 后重建）
-- 云上受限账号：`tunnel`（仅允许转发 `127.0.0.1:8444`，禁 shell/pty/agent/X11 转发，强制 nologin）
-- 云上 sshd 已加固：仅密钥登录（`PasswordAuthentication no`），ufw 仅放行 22
-- 云上隧道端口只绑回环：公网不可直接访问 8444；将来由 Caddy 以 8443 TLS 对外
-- 排障：`systemctl status sm-tunnel`、`sudo journalctl -u sm-tunnel -f`；云上 `ss -lnt | grep 8444`
-
-> 注意：后端监听端口约定为 Debian `127.0.0.1:5180`；云上 ufw 在 Caddy 就绪后追加放行 8443。
-
-## P1：Console 消息服务（Debian 侧）
-
-- 服务：`sm-console.service`（用户 `smweb`），监听 `127.0.0.1:5180`（TLS 自签名）
-- 公网入口：`https://39.96.200.248:8443/`（云 sshd 端口转发 → 隧道 → 本服务，云上零额外进程）
-- 数据：Debian MySQL `servermanager` 库（`conversations` / `messages` / `tasks`）
-- 鉴权：Bearer token = `/etc/serverManager/console.env` 的 `SM_CONSOLE_TOKEN`
-- 手机端：内置聊天 Web 界面（后续 Android WebView 壳直接加载该地址；需信任自签名证书）
-
-### API
-
-| 方法 | 路径 | 说明 |
+| 服务 | 用户 | 作用 |
 |---|---|---|
-| GET | `/` | 聊天 Web 界面 |
-| GET | `/api/health` | 健康检查（无需鉴权） |
-| POST | `/api/conversations` | 新建会话 |
-| GET | `/api/conversations` | 会话列表 |
-| GET | `/api/conversations/{id}/messages` | 历史消息 |
-| POST | `/api/conversations/{id}/messages` | 发消息（自动投递给管家） |
-| GET | `/api/tasks/{task_id}/events` | SSE：实时思考过程 + 最终结果 |
-
-### 运维
-
-```bash
-systemctl status sm-console sm-tunnel sm-butler
-sudo journalctl -u sm-console -f
-sudo grep SM_CONSOLE_TOKEN /etc/serverManager/console.env   # 查看访问令牌
-```
+| `sm-proxy` | smproxy | LLM 代理 + 出口策略代（Key 不裸露） |
+| `sm-butler` | agentbot | 标准模式管家（沙箱） |
+| `sm-butler-full` | root | 完全权限管家（网络仍受限） |
+| `sm-admind` | root | 受控提权（apt/软件包，审计） |
+| `sm-console` | smweb | 消息服务（TLS 5180，MySQL，SSE） |
+| `sm-tunnel` | mryao | 反向隧道（云 8443 → Debian 5180） |
+| `sm-mailgw` | smgw | 邮件通道（备用） |

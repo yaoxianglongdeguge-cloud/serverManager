@@ -25,7 +25,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                StreamingResponse)
 from sqlalchemy import (BigInteger, DateTime, Float, Integer, String, Text,
-                        create_engine, select)
+                        create_engine, inspect, select)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 # ---------------- 配置 ----------------
@@ -83,6 +83,7 @@ class Task(Base):
     conversation_id: Mapped[str] = mapped_column(String(40), index=True)
     prompt: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(24), default="queued")
+    mode: Mapped[str] = mapped_column(String(16), default="standard")
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     steps: Mapped[int] = mapped_column(Integer, default=0)
@@ -92,6 +93,22 @@ class Task(Base):
 
 
 Base.metadata.create_all(engine)
+
+
+def ensure_schema():
+    """轻量迁移：给已有 tasks 表补 mode 列。"""
+    try:
+        cols = [c["name"] for c in inspect(engine).get_columns("tasks")]
+        if "mode" not in cols:
+            with engine.begin() as c:
+                c.exec_driver_sql(
+                    "ALTER TABLE tasks ADD COLUMN mode VARCHAR(16) NOT NULL DEFAULT 'standard'")
+            print("schema: tasks.mode 已添加", flush=True)
+    except Exception as e:
+        print(f"schema ensure error: {e}", flush=True)
+
+
+ensure_schema()
 
 app = FastAPI(title="serverManager Console", docs_url=None, redoc_url=None)
 
@@ -258,7 +275,11 @@ def list_messages(cid: str, _=Depends(auth), s: Session = Depends(db)):
 
 @app.post("/api/conversations/{cid}/messages")
 def post_message(cid: str, payload: dict, _=Depends(auth), s: Session = Depends(db)):
-    text = str((payload or {}).get("text") or "").strip()
+    payload = payload or {}
+    text = str(payload.get("text") or "").strip()
+    mode = str(payload.get("mode") or "standard").strip().lower()
+    if mode not in ("standard", "full"):
+        mode = "standard"
     if not text:
         raise HTTPException(400, "empty text")
     conv = s.get(Conversation, cid)
@@ -267,14 +288,14 @@ def post_message(cid: str, payload: dict, _=Depends(auth), s: Session = Depends(
     prompt = build_prompt(s, cid, text)
     task_id = "web-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     s.add(Message(conversation_id=cid, role="user", content=text, task_id=task_id))
-    s.add(Task(id=task_id, conversation_id=cid, prompt=prompt, status="queued"))
+    s.add(Task(id=task_id, conversation_id=cid, prompt=prompt, status="queued", mode=mode))
     if conv.title in ("", "新会话"):
         conv.title = text[:40]
     conv.updated_at = now()
     s.commit()
     INBOX.mkdir(parents=True, exist_ok=True)
     (INBOX / f"{task_id}.json").write_text(
-        json.dumps({"id": task_id, "task": prompt, "source": "web"}, ensure_ascii=False),
+        json.dumps({"id": task_id, "task": prompt, "source": "web", "mode": mode}, ensure_ascii=False),
         encoding="utf-8")
     return {"task_id": task_id, "conversation_id": cid}
 

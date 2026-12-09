@@ -1,0 +1,30 @@
+[Unit]
+Description=serverManager butler (FULL permissions, root; network still restricted)
+After=sm-proxy.service sm-admind.service
+Wants=sm-proxy.service sm-admind.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/srv/agentbox
+Environment=HOME=/root
+Environment=SM_ROOT=/srv/agentbox
+Environment=SM_LLM_BASE=http://127.0.0.1:8787/v1
+Environment=SM_LLM_KEY=local-proxy
+Environment=SM_MODEL=deepseek-chat
+Environment=SM_EGRESS=http://127.0.0.1:8788/_fetch
+Environment=SM_MODE=full
+Environment=SM_ADMIND_SOCK=/run/sm-admind.sock
+ExecStart=/opt/sm-venv/bin/python /srv/serverManager/agent/butler.py
+Restart=on-failure
+RestartSec=3
+# 完全权限：本机 root 能力，但网络仍然只允许回环（联网必须走工具/admind）
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1 ::1
+MemoryMax=6G
+CPUQuota=300%
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

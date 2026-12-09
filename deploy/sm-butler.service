@@ -1,4 +1,4 @@
-[Unit]
+﻿[Unit]
 Description=serverManager butler agent
 After=sm-proxy.service
 Wants=sm-proxy.service
@@ -27,6 +27,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 CapabilityBoundingSet=
+SupplementaryGroups=systemd-journal
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 # 只能访问本机回环（LLM 代理 / 出口代理），没有 DNS、没有外网直连

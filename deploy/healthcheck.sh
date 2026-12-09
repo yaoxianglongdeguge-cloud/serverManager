@@ -123,6 +123,14 @@ else
 fi
 
 echo
+echo "[10] 权限模式（标准 / 完全）"
+chk "标准管家 sm-butler 运行中" 'systemctl is-active --quiet sm-butler'
+chk "完全权限管家 sm-butler-full 运行中" 'systemctl is-active --quiet sm-butler-full'
+chk "提权助手 sm-admind 运行中" 'systemctl is-active --quiet sm-admind'
+chk "admind socket 存在" 'test -S /run/sm-admind.sock'
+chk "admind 审计日志存在" 'test -f /var/log/sm-admind.jsonl'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)
