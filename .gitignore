@@ -8,3 +8,7 @@ proxy.env
 mail.env
 *.staging
 audit/
+
+# IDE
+.idea/
+*.iml
