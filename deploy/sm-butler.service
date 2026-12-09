@@ -1,7 +1,7 @@
 [Unit]
 Description=serverManager butler agent
-After=sm-proxy.service
-Wants=sm-proxy.service
+After=sm-proxy.service sm-supervisor.service
+Wants=sm-proxy.service sm-supervisor.service
 
 [Service]
 Type=simple

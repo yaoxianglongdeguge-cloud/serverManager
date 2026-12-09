@@ -1,0 +1,23 @@
+[Unit]
+Description=serverManager supervisor (independent watchdog for butler actions, unix socket)
+After=sm-proxy.service
+Wants=sm-proxy.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/opt/sm-venv/bin/python /srv/serverManager/agent/supervisor.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/srv/serverManager
+ReadWritePaths=/srv/agentbox/audit /run
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1 ::1
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

@@ -151,6 +151,13 @@ chk "费用预算配置存在" 'grep -q "BUDGET_STANDARD" /srv/serverManager/age
 chk "disk_report 已注册" 'grep -q "disk_report.: tool_disk_report" /srv/serverManager/agent/butler.py'
 
 echo
+echo "[14] 独立监督者（防越权）"
+chk "sm-supervisor 运行中" 'systemctl is-active --quiet sm-supervisor'
+chk "监督者 socket 存在" 'test -S /run/sm-supervisor.sock'
+chk "监督裁决日志存在" 'test -f /srv/agentbox/audit/supervisor.jsonl'
+chk "管家已接入监督" 'grep -q "supervisor_review" /srv/serverManager/agent/butler.py'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)

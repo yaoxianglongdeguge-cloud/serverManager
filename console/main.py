@@ -179,6 +179,10 @@ def translate_audit(rec: dict) -> dict | None:
                 "cost_cny": rec.get("cost_cny", 0)}
     if kind == "canceled":
         return {"type": "status", "text": "任务已取消"}
+    if kind == "supervisor":
+        return {"type": "supervisor", "tool": rec.get("tool"),
+                "decision": rec.get("decision"), "risk": rec.get("risk"),
+                "reason": rec.get("reason")}
     if kind == "model":
         tools = rec.get("tool_calls") or []
         text = (rec.get("content") or "").strip()
