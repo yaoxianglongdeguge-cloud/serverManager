@@ -90,7 +90,40 @@ else
 fi
 
 echo
-echo "[8] API Key 隔离（需要 root）"
+echo "[8] 邮件通道"
+if [ -f /etc/serverManager/mail.env ]; then
+  chk "sm-mailgw 运行中" 'systemctl is-active --quiet sm-mailgw'
+  if [ "$(id -u)" -eq 0 ]; then
+    chk "mail.env 权限 600" '[ "$(stat -c %a /etc/serverManager/mail.env)" = "600" ]'
+    mail_out=$(python3 - <<'PY' 2>&1
+import imaplib
+conf = {}
+for line in open("/etc/serverManager/mail.env"):
+    line = line.strip()
+    if line and not line.startswith("#") and "=" in line:
+        k, v = line.split("=", 1)
+        conf[k] = v
+m = imaplib.IMAP4_SSL(conf["SM_MAIL_IMAP_HOST"], int(conf.get("SM_MAIL_IMAP_PORT", "993")), timeout=15)
+m.login(conf["SM_MAIL_ADDR"], conf["SM_MAIL_AUTHCODE"])
+m.select("INBOX", readonly=True)
+m.logout()
+print("MAIL_OK")
+PY
+)
+    if echo "$mail_out" | grep -q MAIL_OK; then
+      ok "IMAP 登录"
+    else
+      bad "IMAP 登录" "$(echo "$mail_out" | tail -1 | head -c 100)"
+    fi
+  else
+    skip "IMAP 登录 / 配置权限" "需要 sudo"
+  fi
+else
+  skip "邮件通道" "未配置 /etc/serverManager/mail.env"
+fi
+
+echo
+echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)
   pp=$(systemctl show -p MainPID --value sm-proxy)

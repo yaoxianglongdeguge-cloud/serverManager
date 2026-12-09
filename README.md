@@ -73,6 +73,30 @@ python3 /srv/serverManager/agent/sm_task.py "我上一条任务是什么？"    
 
 自检脚本的 `[7] 记忆层` 会做一次 remember/recall/forget 回路测试。
 
+## 邮件通道（QQ 邮箱）
+
+网关 `sm-mailgw.service`（用户 `smgw`）把邮箱变成远程任务通道：
+
+```
+你发邮件（主题 [SM] 任务内容） ──IMAP──▶ smgw 网关 ──写任务──▶ 管家
+       你 ◀──SMTP 回信(Re:)──                     ◀──读结果──┘
+```
+
+- 邮箱：`2162582869@qq.com`（IMAP `imap.qq.com:993` / SMTP `smtp.qq.com:465`）
+- **指令格式**：主题以 `[SM]` 开头，`[SM]` 之后是任务；正文可补充细节（引用行 `>` 之后会被忽略）
+  例如：`[SM] 查看系统资源并总结`、`[SM] 记住：节点 B 是 10.66.66.3，角色计算节点`
+- 只接受白名单发件人（`SM_MAIL_ALLOWED`，默认只有自己）；忽略 `Re:` 开头和带 `X-SM-Gateway` 头的邮件（防回环）
+- 执行完回信：`Re: [SM] ...`，正文含状态/耗时/结果
+- 授权码存 `/etc/serverManager/mail.env`（600 root），管家进程看不到；已处理 Message-ID 存 `/var/lib/smgw/state.json`，重启不重复执行
+
+查看/排障：
+
+```bash
+systemctl status sm-mailgw
+sudo journalctl -u sm-mailgw -f
+cat /var/lib/smgw/state.json
+```
+
 ## 安装
 
 ```bash
