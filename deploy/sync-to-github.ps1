@@ -1,4 +1,4 @@
-# 在 Windows 上运行：从 Debian 拉取最新提交，再推送到 GitHub
+﻿# 在 Windows 上运行：从 Debian 拉取最新提交，再推送到 GitHub
 # 用法：powershell -ExecutionPolicy Bypass -File .\deploy\sync-to-github.ps1
 # 前提：本机仓库已克隆，remote "debian" 指向 Debian，"origin" 指向 GitHub
 param(
