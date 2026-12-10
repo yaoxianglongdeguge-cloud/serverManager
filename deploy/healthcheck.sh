@@ -159,6 +159,13 @@ chk "监督裁决日志存在" 'test -f /srv/agentbox/audit/supervisor.jsonl'
 chk "管家已接入监督" 'grep -q "supervisor_review" /srv/serverManager/agent/core/loop.py'
 
 echo
+echo "[15] 记忆与压缩"
+chk "记忆模块（可拔插）存在" 'test -f /srv/serverManager/agent/core/memory/__init__.py'
+chk "记忆后端配置存在" 'grep -q "MEMORY_BACKEND" /srv/serverManager/agent/core/config.py'
+chk "记忆模块测试通过" '/opt/sm-venv/bin/python /srv/serverManager/tests/test_memory.py >/dev/null 2>&1'
+chk "会话摘要列存在" '/home/mryao/opt/mysql/bin/mysql -S /tmp/mysql.sock -uroot -N -e "USE servermanager; SHOW COLUMNS FROM conversations" 2>/dev/null | grep -q summary'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)

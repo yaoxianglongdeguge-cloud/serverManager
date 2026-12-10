@@ -17,6 +17,10 @@ serverManager/
 │   │   ├── planner.py          # 规划器
 │   │   ├── delegate.py         # 子代理
 │   │   ├── loop.py             # 执行循环 + 监督门禁 + 工具分发
+│   │   ├── memory/           # 记忆模块（可拔插后端）
+│   │   │   ├── base.py         # MemoryBackend 接口
+│   │   │   ├── sqlite_backend.py # SQLite + FTS5（默认）
+│   │   │   └── __init__.py     # 统一接口 + 后端注册表
 │   │   └── tools/              # 工具包（按类别拆分）
 │   │       ├── __init__.py     # 注册表：TOOLS / DISPATCH / PARALLEL_SAFE
 │   │       ├── paths.py        # read_path / safe_path / truncate_output
@@ -69,6 +73,8 @@ butler.py ← 上述模块（组合根）
 | 加一个工具 | `core/tools/xxx.py` + 在 `core/tools/__init__.py` 的 TOOLS/DISPATCH 注册 |
 | 改命令拦截策略 | `core/policy.py` |
 | 改执行循环/验证逻辑 | `core/loop.py` |
+| 加/换记忆后端 | `core/memory/`（实现 MemoryBackend + register_backend） |
+| 改记忆召回/摘要策略 | `core/memory/sqlite_backend.py` / `console/main.py` |
 | 改规划策略 | `core/planner.py` |
 | 加技能 | 在 `skills/` 新建 `.md` |
 | 改入口服务循环 | `agent/butler.py` |
@@ -100,3 +106,14 @@ inbox/<id>.json → butler.main() → run_task()
 ```
 
 > 注：sandbox 需要在 `sm-butler.service` 放行 `AF_NETLINK`，否则 `ip`/`ss`（probe/network）不可用。
+
+
+## 记忆与上下文压缩（2026-12-10）
+
+- **记忆可拔插**：`core/memory/` 定义 `MemoryBackend` 接口 + 后端注册表；默认 `sqlite`。
+  切换：`SM_MEMORY_BACKEND=<名字>`；新增后端只需实现接口并 `register_backend()`，agent 核心不改。
+- **SQLite 后端**：facts（key 唯一、trust 标记）+ tasks 历史 + **FTS5(trigram) 全文索引**；
+  中文子串检索走 BM25，短词自动回退 LIKE；`build_context` 只注入 trusted=1 的事实。
+- **滚动摘要（压缩）**：消息超过 `SM_SUMMARY_TRIGGER`（默认 30）时，把较早消息压缩进
+  `conversations.summary`（保留最近 `SM_SUMMARY_KEEP` 条原文）；`build_prompt` = 摘要 + 最近消息 + 跨会话尾部。
+  摘要由本地 LLM 代理生成（`SM_SUMMARY_MODEL`，默认 deepseek-chat），失败不影响主流程。

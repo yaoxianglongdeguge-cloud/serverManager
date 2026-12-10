@@ -332,3 +332,10 @@ App 输入框左侧「推理:标准」按钮循环切换三档，任务 JSON 带
 - 完整数据存档：`/srv/agentbox/probe/<area>-<ts>.json`；快照：`/srv/agentbox/inventory/`；
 - `MACHINE.md` 在任务开头自动注入（主机/网卡/存储/服务概况/职责约定）；
 - 技能同步更新：`system-inspection`（改用 probe）、`network-diagnostics`（新增）。
+
+## 记忆与压缩（可拔插）
+
+- 记忆后端可拔插：`SM_MEMORY_BACKEND=sqlite`（默认）；新增后端实现 `core/memory/base.MemoryBackend` 并注册即可。
+- SQLite 后端：facts + tasks + FTS5(trigram) 中文全文检索（BM25）+ LIKE 兜底；只注入可信事实。
+- 上下文压缩：会话消息超过 30 条自动滚动摘要（`SM_SUMMARY_TRIGGER`），保留最近 12 条原文（`SM_SUMMARY_KEEP`）；
+  摘要服务用本地 LLM 代理（`SM_SUMMARY_MODEL`）。

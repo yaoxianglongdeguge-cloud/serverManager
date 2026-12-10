@@ -43,3 +43,8 @@ USD_CNY = 7.2
 
 for d in (INBOX, OUTBOX, WORK, AUDIT, PROCESSED, CANCEL):
     d.mkdir(parents=True, exist_ok=True)
+
+# ---------- 记忆模块（可拔插后端） ----------
+MEMORY_BACKEND = os.environ.get("SM_MEMORY_BACKEND", "sqlite")
+MEMORY_DB = Path(os.environ.get("SM_MEMORY_DB", str(BASE / "memory" / "memory.db")))
+MEMORY_CONTEXT_CHARS = int(os.environ.get("SM_MEMORY_CONTEXT_CHARS", "1800"))

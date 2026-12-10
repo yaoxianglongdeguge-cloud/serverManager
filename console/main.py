@@ -17,15 +17,17 @@ import asyncio
 import json
 import os
 import time
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                StreamingResponse)
 from sqlalchemy import (BigInteger, DateTime, Float, Integer, String, Text,
-                        create_engine, inspect, select)
+                        create_engine, func, inspect, select)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 # ---------------- 配置 ----------------
@@ -39,6 +41,12 @@ OUTBOX = SM_ROOT / "outbox"
 AUDIT = SM_ROOT / "audit"
 CANCEL = SM_ROOT / "cancel"
 WEB_DIR = Path(env("SM_WEB_DIR", str(Path(__file__).resolve().parent)))
+
+# 会话滚动摘要（压缩）：消息数超过 TRIGGER 时，把旧消息摘要成一段，保留最近 KEEP 条原文
+SUMMARY_TRIGGER = int(env("SM_SUMMARY_TRIGGER", "30"))
+SUMMARY_KEEP = int(env("SM_SUMMARY_KEEP", "12"))
+SUMMARY_MODEL = env("SM_SUMMARY_MODEL", "deepseek-chat")
+LLM_PROXY = env("SM_LLM_PROXY", "http://127.0.0.1:8787/v1")
 TOKEN = env("SM_CONSOLE_TOKEN")
 if not TOKEN:
     raise SystemExit("FATAL: SM_CONSOLE_TOKEN 未配置")
@@ -66,6 +74,8 @@ class Conversation(Base):
     title: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_until_id: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
 class Message(Base):
@@ -102,24 +112,36 @@ Base.metadata.create_all(engine)
 
 
 def ensure_schema():
-    """轻量迁移：给已有 tasks 表补列。"""
-    stmts = {
-        "mode": "ALTER TABLE tasks ADD COLUMN mode VARCHAR(16) NOT NULL DEFAULT 'standard'",
-        "reasoning": "ALTER TABLE tasks ADD COLUMN reasoning VARCHAR(16) NOT NULL DEFAULT 'standard'",
-        "model": "ALTER TABLE tasks ADD COLUMN model VARCHAR(64) NOT NULL DEFAULT ''",
-        "tokens_in": "ALTER TABLE tasks ADD COLUMN tokens_in INT NOT NULL DEFAULT 0",
-        "tokens_out": "ALTER TABLE tasks ADD COLUMN tokens_out INT NOT NULL DEFAULT 0",
-        "cost_cny": "ALTER TABLE tasks ADD COLUMN cost_cny FLOAT NOT NULL DEFAULT 0",
+    """轻量迁移：按表补列（幂等、容错，多进程并发也安全）。"""
+    plans = {
+        "tasks": {
+            "mode": "ALTER TABLE tasks ADD COLUMN mode VARCHAR(16) NOT NULL DEFAULT 'standard'",
+            "reasoning": "ALTER TABLE tasks ADD COLUMN reasoning VARCHAR(16) NOT NULL DEFAULT 'standard'",
+            "model": "ALTER TABLE tasks ADD COLUMN model VARCHAR(64) NOT NULL DEFAULT ''",
+            "tokens_in": "ALTER TABLE tasks ADD COLUMN tokens_in INT NOT NULL DEFAULT 0",
+            "tokens_out": "ALTER TABLE tasks ADD COLUMN tokens_out INT NOT NULL DEFAULT 0",
+            "cost_cny": "ALTER TABLE tasks ADD COLUMN cost_cny FLOAT NOT NULL DEFAULT 0",
+        },
+        "conversations": {
+            "summary": "ALTER TABLE conversations ADD COLUMN summary TEXT NULL",
+            "summary_until_id": "ALTER TABLE conversations ADD COLUMN summary_until_id BIGINT NOT NULL DEFAULT 0",
+        },
     }
-    try:
-        cols = {c["name"] for c in inspect(engine).get_columns("tasks")}
+    for table, stmts in plans.items():
+        try:
+            cols = {c["name"] for c in inspect(engine).get_columns(table)}
+        except Exception as e:
+            print(f"schema: 读取 {table} 列失败：{e}", flush=True)
+            continue
         for name, sql in stmts.items():
-            if name not in cols:
+            if name in cols:
+                continue
+            try:
                 with engine.begin() as c:
                     c.exec_driver_sql(sql)
-                print(f"schema: tasks.{name} 已添加", flush=True)
-    except Exception as e:
-        print(f"schema ensure error: {e}", flush=True)
+                print(f"schema: {table}.{name} 已添加", flush=True)
+            except Exception as e:
+                print(f"schema: {table}.{name} 跳过（{str(e)[:120]}）", flush=True)
 
 
 ensure_schema()
@@ -250,12 +272,18 @@ def clip_text(s: str, head: int = 320, tail: int = 560, limit: int = 900) -> str
 
 
 def build_prompt(s: Session, cid: str, text: str) -> str:
-    """构造任务上下文：本会话最近 20 条 + 最近其他会话尾部（帮助短指代/切换窗口）。"""
-    rows = list(s.scalars(
-        select(Message).where(Message.conversation_id == cid)
-        .order_by(Message.id.desc()).limit(20)))
+    """构造任务上下文：会话摘要 + 最近 20 条 + 最近其他会话尾部。"""
+    conv = s.get(Conversation, cid)
+    summary = (conv.summary or "").strip() if conv else ""
+    until = int(getattr(conv, "summary_until_id", 0) or 0) if conv else 0
+    q = select(Message).where(Message.conversation_id == cid)
+    if until:
+        q = q.where(Message.id > until)
+    rows = list(s.scalars(q.order_by(Message.id.desc()).limit(20)))
     rows.reverse()
     parts = []
+    if summary:
+        parts.append("【本会话前文摘要（更早的对话已压缩）】\n" + summary[:3000])
     if rows:
         ctx = []
         for m in rows:
@@ -289,6 +317,60 @@ def build_prompt(s: Session, cid: str, text: str) -> str:
     if len(body) > 7000:
         body = "…（上下文过长已截断）\n" + body[-7000:]
     return body + "\n\n【当前消息】\n" + text
+
+
+def _llm_summary(prev: str, transcript: str) -> str:
+    """调用本地 LLM 代理生成滚动摘要（失败返回空，不影响主流程）。"""
+    user = ("已有摘要：\n" + (prev or "（无）") + "\n\n新增对话：\n" + transcript
+            + "\n\n请输出更新后的对话摘要（中文，300 字以内）：保留关键结论、决定、"
+              "待办、用户偏好、环境事实；不要编造；不要输出标题以外的多余解释。")
+    body = json.dumps({
+        "model": SUMMARY_MODEL,
+        "messages": [{"role": "system", "content": "你是对话摘要助手，只输出摘要正文。"},
+                     {"role": "user", "content": user}],
+        "temperature": 0.2, "max_tokens": 500,
+    }).encode()
+    req = urllib.request.Request(
+        LLM_PROXY.rstrip("/") + "/chat/completions", data=body, method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer local-proxy"})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        return (data["choices"][0]["message"].get("content") or "").strip()
+    except Exception as e:
+        print(f"[summary] llm error: {e}", flush=True)
+        return ""
+
+
+def maybe_summarize(cid: str):
+    """消息超过阈值时，把较早的消息滚动摘要进 conversations.summary。"""
+    try:
+        with SessionLocal() as s:
+            conv = s.get(Conversation, cid)
+            if not conv:
+                return
+            total = s.scalar(select(func.count()).select_from(Message)
+                             .where(Message.conversation_id == cid)) or 0
+            if total <= SUMMARY_TRIGGER:
+                return
+            until = int(conv.summary_until_id or 0)
+            rows = list(s.scalars(
+                select(Message).where(Message.conversation_id == cid, Message.id > until)
+                .order_by(Message.id.asc())))
+            if len(rows) <= SUMMARY_KEEP:
+                return
+            old = rows[:-SUMMARY_KEEP]
+            transcript = "\n".join(
+                f"{'用户' if m.role == 'user' else '管家'}: {m.content.strip()[:600]}" for m in old)
+            summary = _llm_summary((conv.summary or "").strip(), transcript)
+            if summary:
+                conv.summary = summary[:6000]
+                conv.summary_until_id = old[-1].id
+                s.commit()
+                print(f"[summary] {cid}: 压缩 {len(old)} 条 → {len(summary)} 字", flush=True)
+    except Exception as e:
+        print(f"[summary] error: {e}", flush=True)
 
 
 # ---------------- 页面 ----------------
@@ -345,7 +427,8 @@ def list_messages(cid: str, _=Depends(auth), s: Session = Depends(db)):
 
 
 @app.post("/api/conversations/{cid}/messages")
-def post_message(cid: str, payload: dict, _=Depends(auth), s: Session = Depends(db)):
+def post_message(cid: str, payload: dict, background: BackgroundTasks,
+                 _=Depends(auth), s: Session = Depends(db)):
     payload = payload or {}
     text = str(payload.get("text") or "").strip()
     mode = str(payload.get("mode") or "standard").strip().lower()
@@ -371,6 +454,7 @@ def post_message(cid: str, payload: dict, _=Depends(auth), s: Session = Depends(
     (INBOX / f"{task_id}.json").write_text(
         json.dumps({"id": task_id, "task": prompt, "source": "web", "mode": mode, "reasoning": reasoning}, ensure_ascii=False),
         encoding="utf-8")
+    background.add_task(maybe_summarize, cid)
     return {"task_id": task_id, "conversation_id": cid}
 
 
