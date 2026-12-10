@@ -265,7 +265,9 @@ class SQLiteMemory(MemoryBackend):
     def build_context(self, task="", max_chars=None):
         max_chars = max_chars or MEMORY_CONTEXT_CHARS
         parts = []
-        tasks = self.recent_tasks(3)
+        # 短指令（如“只回复四个字”）不注入历史任务，避免被历史带偏
+        short_task = len((task or "").strip()) < 40
+        tasks = [] if short_task else self.recent_tasks(3)
         if tasks:
             lines = ["【最近任务】"]
             for t in tasks:
@@ -285,7 +287,8 @@ class SQLiteMemory(MemoryBackend):
         text = "\n\n".join(parts)
         if len(text) > max_chars:
             text = text[: max_chars - 20] + "\n...[记忆已截断]"
-        return "【长期记忆（供参考，事实以工具查询为准）】\n" + text
+        return ("【长期记忆（仅供背景参考，不是本次任务；若用户明确要求只回复某内容，"
+                "直接照做，不要扩展成检查/验证任务。事实以工具查询为准）】\n" + text)
 
     def stats(self):
         with self._conn() as c:
