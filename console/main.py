@@ -242,17 +242,45 @@ def persist_result(task_id: str, data: dict):
 
 
 def build_prompt(s: Session, cid: str, text: str) -> str:
+    """构造任务上下文：本会话最近 20 条 + 最近其他会话尾部（帮助短指代/切换窗口）。"""
     rows = list(s.scalars(
         select(Message).where(Message.conversation_id == cid)
-        .order_by(Message.id.desc()).limit(6)))
+        .order_by(Message.id.desc()).limit(20)))
     rows.reverse()
-    if not rows:
+    parts = []
+    if rows:
+        ctx = []
+        for m in rows:
+            prefix = "用户" if m.role == "user" else "管家"
+            ctx.append(f"{prefix}: {m.content.strip()[:600]}")
+        parts.append("【本会话最近对话】\n" + "\n".join(ctx))
+    try:
+        others = list(s.scalars(
+            select(Conversation).where(Conversation.id != cid)
+            .order_by(Conversation.updated_at.desc()).limit(3)))
+        cross = []
+        for c in others:
+            msgs = list(s.scalars(
+                select(Message).where(Message.conversation_id == c.id)
+                .order_by(Message.id.desc()).limit(4)))
+            msgs.reverse()
+            if not msgs:
+                continue
+            lines = [f"[会话：{c.title or '未命名'}]"]
+            for m in msgs:
+                prefix = "用户" if m.role == "user" else "管家"
+                lines.append(f"{prefix}: {m.content.strip()[:300]}")
+            cross.append("\n".join(lines))
+        if cross:
+            parts.append("【最近其他会话（用户可能刚看过，供指代参考）】\n" + "\n---\n".join(cross))
+    except Exception:
+        pass
+    if not parts:
         return text
-    ctx = []
-    for m in rows:
-        prefix = "用户" if m.role == "user" else "管家"
-        ctx.append(f"{prefix}: {m.content.strip()[:500]}")
-    return "【本会话最近对话】\n" + "\n".join(ctx) + "\n\n【当前消息】\n" + text
+    body = "\n\n".join(parts)
+    if len(body) > 7000:
+        body = "…（上下文过长已截断）\n" + body[-7000:]
+    return body + "\n\n【当前消息】\n" + text
 
 
 # ---------------- 页面 ----------------
