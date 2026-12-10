@@ -280,6 +280,9 @@ def command_mutates(command: str) -> bool:
     first = command.strip().split()
     if not first:
         return False
+    if first[0] in ("for", "while", "if", "case", "until", "do", "then", "else",
+                    "fi", "done", "{", "(", "!"):
+        return False  # 控制结构本身不写系统；内部命令由上方正则判断
     cmd = first[0]
     # 去掉 shell 分隔符/重定向等标点（如 "uptime;"），并跳过 FOO=bar 形式的环境变量前缀
     for tok in first:
@@ -294,6 +297,12 @@ def command_mutates(command: str) -> bool:
     if cmd in ("python3", "python") and re.search(r"\bopen\([^)]*,\s*['\"][wa]", command):
         return True
     return cmd not in READ_ONLY_CMDS
+
+
+def read_path(p: str) -> Path:
+    """读类工具路径：允许任意可读路径（标准模式只读，不改系统）。"""
+    candidate = Path(p)
+    return (WORK / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
 
 
 def safe_path(p: str) -> Path:
@@ -344,7 +353,7 @@ def tool_shell(command: str, cwd: str = None, timeout: int = None):
 
 
 def tool_read(path: str, offset: int = 1, limit: int = 400):
-    p = safe_path(path)
+    p = read_path(path)
     if not p.is_file():
         return {"error": f"不是文件：{path}"}
     if p.stat().st_size > 4 * 1024 * 1024:
@@ -394,7 +403,7 @@ def tool_edit(path: str, old_string: str, new_string: str, replace_all: bool = F
 
 
 def tool_list_dir(path: str = "."):
-    p = safe_path(path)
+    p = read_path(path)
     if not p.exists():
         return {"error": f"不存在：{path}"}
     items = []
@@ -408,7 +417,7 @@ def tool_list_dir(path: str = "."):
 
 
 def tool_glob(pattern: str, path: str = "."):
-    p = safe_path(path)
+    p = read_path(path)
     if not p.is_dir():
         return {"error": f"不是目录：{path}"}
     hits = []
@@ -427,7 +436,7 @@ def tool_grep(pattern: str, path: str = ".", include: str = None):
         rx = re.compile(pattern)
     except re.error as e:
         return {"error": f"正则无效：{e}"}
-    p = safe_path(path)
+    p = read_path(path)
     targets = []
     if p.is_file():
         targets = [p]
@@ -739,7 +748,7 @@ TOOLS = [
            "cwd": {"type": "string", "description": "工作目录，默认 /srv/agentbox/work"},
            "timeout": {"type": "integer", "description": "超时秒数，默认 180，最大 600"}},
           ["command"]),
-    _tool("read", "读取文本文件，返回带行号的内容，支持 offset/limit 分页。",
+    _tool("read", "读取文本文件（带行号/分页）。标准模式可直接读系统路径（只读）；写入仍限工作区。",
           {"path": {"type": "string"}, "offset": {"type": "integer", "default": 1},
            "limit": {"type": "integer", "default": 400}}, ["path"]),
     _tool("write_file", "写入/覆盖文件（目录自动创建）。修改已有文件优先用 edit。",
@@ -749,10 +758,10 @@ TOOLS = [
            "new_string": {"type": "string"}, "replace_all": {"type": "boolean", "default": False}},
           ["path", "old_string", "new_string"]),
     _tool("list_dir", "列出目录内容。", {"path": {"type": "string", "default": "."}}),
-    _tool("glob", "按 glob 模式查找文件（如 **/*.py）。",
+    _tool("glob", "按 glob 模式查找文件（如 **/*.py）。标准模式可搜索系统路径（只读）。",
           {"pattern": {"type": "string"}, "path": {"type": "string", "default": "."}},
           ["pattern"]),
-    _tool("grep", "按正则搜索文件内容（返回 file/line/text）。",
+    _tool("grep", "按正则搜索文件内容（返回 file/line/text）。标准模式可搜索系统路径（只读）。",
           {"pattern": {"type": "string"}, "path": {"type": "string", "default": "."},
            "include": {"type": "string", "description": "可选文件名 glob，如 *.py"}},
           ["pattern"]),
@@ -922,7 +931,12 @@ def plan_task(task: str, audit: Audit):
 def should_plan(task: str) -> bool:
     if len(task) > 220:
         return True
-    return bool(re.search(r"(分析|排查|设计|架构|方案|规划|优化|对比|调研|为什么|诊断|修复|部署)", task))
+    if re.search(r"(分析|排查|设计|架构|方案|规划|优化|对比|调研|为什么|诊断|修复|部署|"
+                 r"检查|隐患|清单|评估|巡检|体检|盘点|梳理|报告|全面|整体|所有|全部|每项|每个)", task):
+        return True
+    domains = ("磁盘|存储|内存|cpu|负载|网络|网卡|路由|dns|端口|服务|进程|日志|安全|"
+               "证书|备份|电源|电池|温度|硬件|用户|权限|定时")
+    return len(re.findall(domains, task, re.I)) >= 2
 
 
 # ============ 执行循环 ============

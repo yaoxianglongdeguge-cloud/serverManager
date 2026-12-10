@@ -265,7 +265,7 @@ def build_prompt(s: Session, cid: str, text: str) -> str:
     try:
         others = list(s.scalars(
             select(Conversation).where(Conversation.id != cid)
-            .order_by(Conversation.updated_at.desc()).limit(3)))
+            .order_by(Conversation.updated_at.desc()).limit(2)))
         cross = []
         for c in others:
             msgs = list(s.scalars(
@@ -280,7 +280,7 @@ def build_prompt(s: Session, cid: str, text: str) -> str:
                 lines.append(f"{prefix}: {clip_text(m.content, 200, 260, 460)}")
             cross.append("\n".join(lines))
         if cross:
-            parts.append("【最近其他会话（用户可能刚看过，供指代参考）】\n" + "\n---\n".join(cross))
+            parts.append("【最近其他会话（仅供参考；与本会话冲突时以本会话为准）】\n" + "\n---\n".join(cross))
     except Exception:
         pass
     if not parts:

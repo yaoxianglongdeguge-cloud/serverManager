@@ -106,10 +106,11 @@ def probe_hardware():
     d = {}
     lscpu, _ = jsh("lscpu -J 2>/dev/null")
     if lscpu and lscpu.get("lscpu"):
-        d["cpu"] = {x.get("field", ""): x.get("data") for x in lscpu["lscpu"]
-                    if x.get("field") in ("Model name", "Architecture", "CPU(s)", "Thread(s) per core",
-                                          "Core(s) per socket", "Socket(s)", "CPU max MHz", "Vendor ID")}
-    else:
+        want = {"Model name", "Architecture", "CPU(s)", "Thread(s) per core",
+                "Core(s) per socket", "Socket(s)", "CPU max MHz", "Vendor ID"}
+        d["cpu"] = {str(x.get("field", "")).rstrip(":"): x.get("data")
+                    for x in lscpu["lscpu"] if str(x.get("field", "")).rstrip(":") in want}
+    if not d.get("cpu"):
         d["cpu_text"] = txt(sh("lscpu")[1], 800)
     dmi = {}
     for k, f in (("vendor", "/sys/class/dmi/id/sys_vendor"), ("product", "/sys/class/dmi/id/product_name"),
@@ -218,7 +219,17 @@ def probe_service():
     d["running_services"] = units[:80]
     d["running_count"] = len(units)
     failed = sh("systemctl list-units --state=failed --no-pager --plain 2>/dev/null")[1]
-    d["failed"] = txt(failed, 600)
+    failed_units = []
+    for ln in failed.splitlines():
+        s = ln.strip()
+        if not s or s.startswith(("UNIT", "0 loaded", "Legend", "To ", "ACTIVE", "SUB")):
+            continue
+        first = s.split()[0]
+        if re.search(r"\.(service|mount|socket|timer|path|target|swap|device|scope|slice)$", first):
+            failed_units.append(first)
+    d["failed_units"] = failed_units[:40]
+    d["failed_count"] = len(failed_units)
+    d["failed_raw"] = txt(failed, 600)
     d["timers"] = txt(sh("systemctl list-timers --no-pager 2>/dev/null | head -20")[1], 1200)
     d["sockets"] = txt(sh("systemctl list-sockets --no-pager 2>/dev/null | head -20")[1], 1000)
     d["target"] = sh("systemctl get-default")[1].strip()
@@ -407,7 +418,27 @@ def run(area: str = "system", detail: bool = False):
                 data[k] = PROBES[k]()
             except Exception as e:
                 data[k] = {"error": str(e)[:200]}
-        return {"area": "all", "ts": now(), "data": data}
+        path = PROBE_DIR / f"all-{time.strftime('%Y%m%d-%H%M%S')}.json"
+        try:
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            path = None
+        if detail:
+            return {"area": "all", "ts": now(), "data": data, "saved": str(path) if path else None}
+        brief = {}
+        for k, v in data.items():
+            if not isinstance(v, dict):
+                continue
+            small = {}
+            for kk, vv in v.items():
+                if isinstance(vv, (int, float, bool)) or (isinstance(vv, str) and len(vv) <= 120):
+                    small[kk] = vv
+                if len(small) >= 3:
+                    break
+            brief[k] = small
+        return {"area": "all", "ts": now(), "brief": brief,
+                "note": "摘要模式；完整数据用 detail=true 或读 saved 文件",
+                "saved": str(path) if path else None}
     if area not in PROBES:
         return {"error": f"未知区域：{area}", "available": areas}
     data = PROBES[area]()
