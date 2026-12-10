@@ -165,18 +165,43 @@
                          overflow-wrap:anywhere; max-height:220px; overflow:auto; }
   #thinking .step.tool.open .out { display:block; }
 
-  /* ---------- 输入区 ---------- */
-  #composer { flex:0 0 auto; display:flex; align-items:center; gap:var(--s1);
-              padding:var(--s2) var(--s3) calc(var(--s2) + env(safe-area-inset-bottom));
-              background:var(--panel); border-top:1px solid var(--line); }
-  #composer textarea { flex:1; min-width:0; resize:none; height:34px; max-height:96px;
-                       padding:7px var(--s3); border-radius:9px; border:1px solid var(--line);
-                       background:#ffffff; color:var(--text); font-size:13.5px; line-height:1.4;
-                       font-family:inherit; }
-  #composer textarea:focus { outline:none; border-color:#93c5fd; box-shadow:0 0 0 3px #eff6ff; }
-  #composer textarea::placeholder { color:#9ca3af; }
-  #composer button { flex:0 0 auto; padding:8px 11px; }
-  #btnReasoning, #btnMode { max-width:96px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* ---------- 顶部工具栏（推理/权限） ---------- */
+  #toolbar { flex:0 0 auto; display:flex; align-items:center; gap:6px;
+             padding:6px var(--s3); background:#ffffff; border-bottom:1px solid var(--line);
+             overflow-x:auto; white-space:nowrap; }
+  .chipbtn { flex:0 0 auto; padding:5px 11px; border-radius:999px; border:1px solid var(--line);
+             background:#f7f8fb; color:#475569; font-size:11.5px; font-weight:500; }
+  .chipbtn:hover { border-color:#93c5fd; color:var(--accent); }
+  .chipbtn.active { background:var(--accent-weak); border-color:#bfdbfe; color:var(--accent); }
+  .chipbtn.deep { background:#f5f3ff; border-color:#ddd6fe; color:var(--deep); }
+  .chipbtn.full { background:#fffbeb; border-color:#fde68a; color:var(--warn); }
+
+  /* ---------- 输入区（DeepSeek App 风格：大圆角输入框 + 圆形发送） ---------- */
+  #composer { flex:0 0 auto; display:flex; align-items:flex-end; gap:var(--s1);
+              padding:var(--s2) var(--s3) calc(12px + env(safe-area-inset-bottom));
+              background:#ffffff; border-top:1px solid var(--line); }
+  #inputBox { flex:1; min-width:0; display:flex; align-items:flex-end; gap:6px;
+              background:#f4f6f8; border:1px solid var(--line); border-radius:22px;
+              padding:5px 5px 5px 14px; transition:border-color .15s, box-shadow .15s; }
+  #inputBox:focus-within { border-color:#93c5fd; box-shadow:0 0 0 3px #eff6ff; background:#ffffff; }
+  #inputBox textarea { flex:1; min-width:0; resize:none; min-height:38px; max-height:132px;
+                       padding:9px 0; border:0; background:transparent; color:var(--text);
+                       font-size:14px; line-height:1.5; font-family:inherit; }
+  #inputBox textarea:focus { outline:none; }
+  #inputBox textarea::placeholder { color:#9ca3af; }
+  #btnSend { flex:0 0 auto; width:36px; height:36px; min-width:36px; padding:0;
+             border-radius:50%; font-size:16px; line-height:36px; text-align:center;
+             background:var(--accent); color:#fff; }
+  #btnSend:disabled { opacity:.35; }
+  #btnCancel { flex:0 0 auto; padding:9px 12px; margin-bottom:1px; }
+
+  /* ---------- 侧栏底部（新会话 / 退出） ---------- */
+  #sideFoot { flex:0 0 auto; display:flex; flex-direction:column; gap:6px;
+              padding:var(--s2) var(--s2) calc(var(--s2) + env(safe-area-inset-bottom));
+              border-top:1px solid var(--line); background:#fbfcfe; }
+  #sideFoot button { width:100%; text-align:center; }
+  #sideFoot #btnNew { background:var(--accent); color:#fff; }
+  #sideFoot #btnLogout { background:#ffffff; }
 
   /* ---------- 空状态 ---------- */
   #empty { margin:auto; padding:var(--s4); text-align:center; color:var(--dim); }
@@ -207,12 +232,10 @@
 </head>
 <body>
 <header>
-  <button class="ghost" id="btnSide" title="会话列表">☰</button>
-  <div class="title"><span class="name">serverManager</span>
+  <button class="ghost" id="btnSide" title="会话列表与设置">☰</button>
+  <div class="title"><span class="name">管家</span>
     <span class="badge" id="status">未登录</span>
     <span class="badge" id="vp"></span></div>
-  <button class="ghost" id="btnNew">新会话</button>
-  <button class="ghost" id="btnLogout">退出</button>
 </header>
 
 <div id="login">
@@ -225,8 +248,12 @@
 
 <div id="main" class="hidden">
   <div id="backdrop"></div>
-  <div id="side"><div id="convlist"></div></div>
+  <div id="side"><div id="convlist"></div><div id="sideFoot"><button id="btnNew">＋ 新会话</button><button class="ghost" id="btnLogout">退出登录</button></div></div>
   <div id="chat">
+    <div id="toolbar">
+      <button class="chipbtn" id="btnReasoning" title="推理强度：快速 / 标准 / 深度">推理：标准</button>
+      <button class="chipbtn" id="btnMode" title="权限模式：标准 / 完全">权限：标准</button>
+    </div>
     <div id="plan"></div>
     <div id="messages"></div>
     <div id="thinking">
@@ -237,10 +264,10 @@
       <div class="th-body" id="thBody"></div>
     </div>
     <div id="composer">
-      <button class="ghost" id="btnReasoning" title="推理强度：fast / standard / deep">标准</button>
-      <button class="ghost" id="btnMode" title="切换权限模式：标准 / 完全">标准</button>
-      <textarea id="input" placeholder="给管家发消息…" rows="1"></textarea>
-      <button id="btnSend">发送</button>
+      <div id="inputBox">
+        <textarea id="input" placeholder="给管家发消息…" rows="1"></textarea>
+        <button id="btnSend" title="发送">↑</button>
+      </div>
       <button class="ghost" id="btnCancel" style="display:none">停止</button>
     </div>
   </div>
@@ -692,7 +719,7 @@ async function send() {
   const text = $('#input').value.trim();
   if (!text || streaming || !currentConv) return;
   streaming = true; $('#btnSend').disabled = true;
-  $('#input').value = ''; $('#input').style.height = '34px';
+  $('#input').value = ''; $('#input').style.height = '38px';
   streamEl = null; streamBuf = ''; lastUsage = null;
   $('#plan').innerHTML = ''; $('#plan').style.display = 'none';
   const empty = $('#empty'); if (empty) empty.remove();
@@ -732,13 +759,12 @@ $('#btnLogin').onclick = async () => {
     await loadConversations();
   } catch (e) { $('#loginHint').textContent = '令牌无效或服务未启动：' + e.message; }
 };
-$('#btnLogout').onclick = logout;
+$('#btnLogout').onclick = () => { closeSide(); logout(); };
 function updateModeBtn() {
   const b = $('#btnMode');
   if (!b) return;
-  b.textContent = mode === 'full' ? '完全权限' : '标准';
-  b.style.color = mode === 'full' ? '#f59e0b' : '';
-  b.style.borderColor = mode === 'full' ? '#f59e0b' : '';
+  b.textContent = mode === 'full' ? '权限：完全' : '权限：标准';
+  b.classList.toggle('full', mode === 'full');
 }
 $('#btnCancel').onclick = async () => {
   if (!currentTaskId) return;
@@ -751,9 +777,9 @@ function updateReasoningBtn() {
   const b = $('#btnReasoning');
   if (!b) return;
   const label = { fast: '快速', standard: '标准', deep: '深度' }[reasoning] || '标准';
-  b.textContent = '推理:' + label;
-  b.style.color = reasoning === 'deep' ? '#a78bfa' : (reasoning === 'fast' ? '#38bdf8' : '');
-  b.style.borderColor = reasoning === 'deep' ? '#a78bfa' : '';
+  b.textContent = '推理：' + label;
+  b.classList.toggle('deep', reasoning === 'deep');
+  b.classList.toggle('active', reasoning === 'fast');
 }
 $('#btnReasoning').onclick = () => {
   const order = ['fast', 'standard', 'deep'];
@@ -770,7 +796,7 @@ $('#btnMode').onclick = () => {
   thinkingLine(mode === 'full' ? '已切换：完全权限模式（root，可管理本机）' : '已切换：标准模式');
 };
 updateModeBtn();
-$('#btnNew').onclick = newConversation;
+$('#btnNew').onclick = () => { closeSide(); newConversation(); };
 $('#btnSend').onclick = send;
 $('#btnSide').onclick = () => document.body.classList.toggle('side-open');
 $('#backdrop').onclick = closeSide;
@@ -778,7 +804,9 @@ $('#input').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 $('#input').addEventListener('input', () => {
-  const el = $('#input'); el.style.height = '34px'; el.style.height = Math.min(el.scrollHeight, 96) + 'px';
+  const el = $('#input');
+  el.style.height = '38px';
+  el.style.height = Math.min(el.scrollHeight, 132) + 'px';
 });
 
 (async function init() {
