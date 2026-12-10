@@ -434,14 +434,24 @@ function showViewport() {
 }
 window.addEventListener('resize', showViewport);
 
-function api(path, opts = {}) {
+async function api(path, opts = {}, retries = 1) {
   opts.headers = Object.assign({'Authorization': 'Bearer ' + token,
                                 'Content-Type': 'application/json'}, opts.headers || {});
-  return fetch(path, opts).then(async r => {
+  const method = (opts.method || 'GET').toUpperCase();
+  try {
+    const r = await fetch(path, opts);
     if (r.status === 401) { logout(); throw new Error('unauthorized'); }
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    return r.json();
-  });
+    return await r.json();
+  } catch (e) {
+    // 只对 GET 自动重试（POST 重试可能重复提交任务）
+    if (retries > 0 && method === 'GET' &&
+        (e.name === 'TypeError' || /network|fetch|load failed/i.test(e.message || ''))) {
+      await new Promise(res => setTimeout(res, 700));
+      return api(path, opts, retries - 1);
+    }
+    throw e;
+  }
 }
 function setStatus(t) {
   const el = $('#status');
@@ -622,6 +632,25 @@ function handleEvent(ev) {
     thinkingLine('⏱ 超时未完成', 'err');
   }
 }
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !currentConv) return;
+  if (streaming) {
+    // 后台期间 SSE 可能已断：确保轮询在跑
+    if (!gotDone && currentTaskId) pollForResult(currentConv, currentTaskId);
+    return;
+  }
+  try {
+    const msgs = await api('/api/conversations/' + currentConv + '/messages');
+    renderMessages(msgs);
+    loadConversations();
+    const lastUser = [...msgs].reverse().find(m => m.role === 'user' && m.task_id);
+    if (lastUser && !msgs.some(m => m.role === 'assistant' && m.task_id === lastUser.task_id)) {
+      thinkingLine('▶ 已回到页面，任务执行中…');
+      pollForResult(currentConv, lastUser.task_id);
+    }
+  } catch (e) { /* 网络尚未就绪，静默忽略，下次可见再同步 */ }
+});
+
 async function send() {
   const text = $('#input').value.trim();
   if (!text || streaming || !currentConv) return;
@@ -638,7 +667,13 @@ async function send() {
     currentTaskId = r.task_id;
     gotDone = false;
     $('#btnCancel').style.display = 'inline-block';
-    await streamTask(r.task_id);
+    try {
+      await streamTask(r.task_id);
+    } catch (e) {
+      if (gotDone) throw e;
+      // 切后台/断网导致 SSE 被系统掐断：不显示 network error，改为服务端同步
+      thinkingLine('连接中断，正在从服务端同步结果…');
+    }
     if (!gotDone) await pollForResult(currentConv, r.task_id);
   } catch (e) {
     thinkingLine('出错：' + e.message, 'err');
