@@ -241,6 +241,14 @@ def persist_result(task_id: str, data: dict):
         s.commit()
 
 
+def clip_text(s: str, head: int = 320, tail: int = 560, limit: int = 900) -> str:
+    """长消息保留头+尾（结论/选项常在结尾，只截头会丢关键信息）。"""
+    s = (s or "").strip()
+    if len(s) <= limit:
+        return s
+    return s[:head] + "\n…（中间省略）…\n" + s[-tail:]
+
+
 def build_prompt(s: Session, cid: str, text: str) -> str:
     """构造任务上下文：本会话最近 20 条 + 最近其他会话尾部（帮助短指代/切换窗口）。"""
     rows = list(s.scalars(
@@ -252,7 +260,7 @@ def build_prompt(s: Session, cid: str, text: str) -> str:
         ctx = []
         for m in rows:
             prefix = "用户" if m.role == "user" else "管家"
-            ctx.append(f"{prefix}: {m.content.strip()[:600]}")
+            ctx.append(f"{prefix}: {clip_text(m.content)}")
         parts.append("【本会话最近对话】\n" + "\n".join(ctx))
     try:
         others = list(s.scalars(
@@ -269,7 +277,7 @@ def build_prompt(s: Session, cid: str, text: str) -> str:
             lines = [f"[会话：{c.title or '未命名'}]"]
             for m in msgs:
                 prefix = "用户" if m.role == "user" else "管家"
-                lines.append(f"{prefix}: {m.content.strip()[:300]}")
+                lines.append(f"{prefix}: {clip_text(m.content, 200, 260, 460)}")
             cross.append("\n".join(lines))
         if cross:
             parts.append("【最近其他会话（用户可能刚看过，供指代参考）】\n" + "\n---\n".join(cross))
