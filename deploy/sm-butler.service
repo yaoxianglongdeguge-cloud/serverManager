@@ -30,7 +30,7 @@ ProtectControlGroups=yes
 CapabilityBoundingSet=
 SupplementaryGroups=systemd-journal
 AmbientCapabilities=
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # 只能访问本机回环（LLM 代理 / 出口代理），没有 DNS、没有外网直连
 # 注意：必须同时写 IPAddressDeny=any，否则只写 allow 列表不会生效（默认全放行）
 ReadOnlyPaths=/srv/serverManager

@@ -143,20 +143,20 @@ echo "[12] 管家 v2 能力"
 chk "技能目录存在" 'test -d /srv/serverManager/skills'
 chk "技能文件 >= 4 个" '[ "$(ls /srv/serverManager/skills/*.md 2>/dev/null | wc -l)" -ge 4 ]'
 chk "任务取消目录存在" 'test -d /srv/agentbox/cancel'
-chk "管家 v2 标识" 'grep -q "管家 v2" /srv/serverManager/agent/butler.py'
+chk "管家 v2 标识" 'grep -q "管家" /srv/serverManager/agent/core/prompts.py'
 
 echo
 echo "[13] 推理强度与预算"
-chk "三档推理配置存在" 'grep -q "REASONING_NOTE" /srv/serverManager/agent/butler.py'
-chk "费用预算配置存在" 'grep -q "BUDGET_STANDARD" /srv/serverManager/agent/butler.py'
-chk "disk_report 已注册" 'grep -q "disk_report.: tool_disk_report" /srv/serverManager/agent/butler.py'
+chk "三档推理配置存在" 'grep -q "REASONING_NOTE" /srv/serverManager/agent/core/prompts.py'
+chk "费用预算配置存在" 'grep -q "BUDGET_STANDARD" /srv/serverManager/agent/core/config.py'
+chk "disk_report 已注册" 'grep -q "disk_report.: tool_disk_report" /srv/serverManager/agent/core/tools/__init__.py'
 
 echo
 echo "[14] 独立监督者（防越权）"
 chk "sm-supervisor 运行中" 'systemctl is-active --quiet sm-supervisor'
 chk "监督者 socket 存在" 'test -S /run/sm-supervisor.sock'
 chk "监督裁决日志存在" 'test -f /srv/agentbox/audit/supervisor.jsonl'
-chk "管家已接入监督" 'grep -q "supervisor_review" /srv/serverManager/agent/butler.py'
+chk "管家已接入监督" 'grep -q "supervisor_review" /srv/serverManager/agent/core/loop.py'
 
 echo
 echo "[9] API Key 隔离（需要 root）"

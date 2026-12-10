@@ -10,6 +10,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_DIR = os.path.join(HERE, "serverManager", "agent")
+if not os.path.isdir(AGENT_DIR):
+    AGENT_DIR = "/srv/serverManager/agent"
 sys.path.insert(0, AGENT_DIR)
 
 # 避免导入 butler 时因缺少环境变量/依赖而失败：设置最小环境

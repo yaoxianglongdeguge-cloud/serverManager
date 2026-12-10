@@ -1,0 +1,33 @@
+# -*- coding: utf-8 -*-
+"""shell 工具。"""
+import subprocess
+
+from core.config import *  # noqa: F401,F403
+from core.policy import blocked_reason, command_mutates
+from .paths import truncate_output
+
+def tool_shell(command: str, cwd: str = None, timeout: int = None):
+    if SM_MODE != "full":
+        reason = blocked_reason(command)
+        if reason:
+            return {"error": reason, "command": command}
+    workdir = str(safe_path(cwd)) if cwd else str(WORK)
+    if not Path(workdir).is_dir():
+        return {"error": f"cwd 不是目录：{workdir}"}
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOME": str(WORK),
+        "LANG": "C.UTF-8",
+        "TERM": "dumb",
+    }
+    tmo = min(int(timeout or SHELL_TIMEOUT), 600)
+    try:
+        p = subprocess.run(["bash", "-lc", command], cwd=workdir, capture_output=True,
+                           text=True, timeout=tmo, env=env)
+        out = p.stdout
+        if p.stderr:
+            out += "\n[stderr]\n" + p.stderr
+        return {"exit_code": p.returncode, "output": truncate_output(out),
+                "mutated": command_mutates(command)}
+    except subprocess.TimeoutExpired:
+        return {"error": f"命令超时（>{tmo}s）", "command": command, "mutated": True}

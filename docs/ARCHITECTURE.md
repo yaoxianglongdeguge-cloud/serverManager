@@ -1,0 +1,102 @@
+# 架构说明（代码结构）
+
+```
+serverManager/
+├── agent/                      # 管家进程（本文件说明重点）
+│   ├── butler.py               # 组合根：只保留服务循环 + 任务编排（~150 行）
+│   ├── core/                   # agent 核心包
+│   │   ├── config.py           # 统一环境变量/路径处理器（唯一读取 env 的地方）
+│   │   ├── prompts.py          # 所有提示词（系统提示/模式/规划器/子代理）
+│   │   ├── policy.py           # 命令策略：危险命令拦截 + 只读/变更判断
+│   │   ├── audit.py            # 审计 JSONL
+│   │   ├── usage.py            # token/费用统计
+│   │   ├── skills.py           # 技能库加载
+│   │   ├── context.py          # 上下文工程（MACHINE.md 注入、压缩）
+│   │   ├── state.py            # 进程内任务状态
+│   │   ├── llm.py              # LLM 客户端 + 流式调用
+│   │   ├── planner.py          # 规划器
+│   │   ├── delegate.py         # 子代理
+│   │   ├── loop.py             # 执行循环 + 监督门禁 + 工具分发
+│   │   └── tools/              # 工具包（按类别拆分）
+│   │       ├── __init__.py     # 注册表：TOOLS / DISPATCH / PARALLEL_SAFE
+│   │       ├── paths.py        # read_path / safe_path / truncate_output
+│   │       ├── shell.py        # shell
+│   │       ├── files.py        # read / write_file / edit / list_dir / glob / grep
+│   │       ├── net.py          # http_fetch
+│   │       ├── memtools.py     # remember / recall / forget
+│   │       ├── skill_tool.py   # skill
+│   │       ├── todo_tool.py    # todo_write
+│   │       ├── admin_tool.py   # admin（完全模式）
+│   │       ├── probe_tool.py   # probe（机器探针）
+│   │       └── disk_report.py  # disk_report
+│   ├── probe.py                # 机器信息采集（提供给 probe_tool）
+│   ├── memory.py               # SQLite 长期记忆
+│   ├── supervisor.py           # 独立监督者（独立服务）
+│   ├── admind.py               # 受控提权 apt（独立服务）
+│   ├── proxy.py                # LLM/出口代理（独立服务）
+│   ├── mailgw.py               # 邮件通道（独立服务）
+│   └── sm_task.py              # 命令行任务提交
+├── console/                    # 消息服务（FastAPI + MySQL + SSE）+ 手机 Web 界面
+├── skills/                     # 运维技能（Markdown runbook）
+├── deploy/                     # systemd 单元与部署脚本
+├── android/                    # Android WebView 壳
+├── tests/                      # 能力/回归测试
+└── docs/                       # 文档
+```
+
+## 依赖方向（单向，避免循环）
+
+```
+config  ← 一切（叶子模块，唯一读 env）
+prompts ← prompts 只依赖 config
+policy  ← 独立
+audit/usage/skills/context/state ← 只依赖 config（或彼此无依赖）
+llm ← config + audit
+planner ← config + prompts + llm
+tools/* ← config + policy + paths + (memory/probe/skills)
+tools/__init__ ← 汇总所有工具，形成 TOOLS/DISPATCH
+delegate ← tools（懒加载）+ loop（懒加载，避免循环）
+loop ← config/prompts/audit/usage/context/skills/tools/state/llm/policy
+butler.py ← 上述模块（组合根）
+```
+
+## 加东西时改哪里
+
+| 想做的事 | 改哪里 |
+|---|---|
+| 加环境变量/调参数 | `core/config.py` |
+| 改提示词/规则 | `core/prompts.py` |
+| 加一个工具 | `core/tools/xxx.py` + 在 `core/tools/__init__.py` 的 TOOLS/DISPATCH 注册 |
+| 改命令拦截策略 | `core/policy.py` |
+| 改执行循环/验证逻辑 | `core/loop.py` |
+| 改规划策略 | `core/planner.py` |
+| 加技能 | 在 `skills/` 新建 `.md` |
+| 改入口服务循环 | `agent/butler.py` |
+| 改网络/沙箱/权限 | `deploy/*.service` + `deploy/sm-egress-sync.sh` |
+
+## 服务入口
+
+| 服务 | 入口文件 | 运行身份 |
+|---|---|---|
+| sm-butler（标准） | `agent/butler.py` | agentbot（沙箱） |
+| sm-butler-full（完全） | `agent/butler.py`（SM_MODE=full） | root（网络仍受限） |
+| sm-supervisor | `agent/supervisor.py` | root（仅回环） |
+| sm-admind | `agent/admind.py` | root（unix socket） |
+| sm-proxy | `agent/proxy.py` | smproxy（持有 key） |
+| sm-console | `console/main.py` | smweb |
+| sm-mailgw | `agent/mailgw.py` | smgw |
+| sm-tunnel | ssh -R | mryao |
+
+## 一次任务的数据流
+
+```
+inbox/<id>.json → butler.main() → run_task()
+  → planner（复杂任务拆步骤）
+  → loop.execute_loop()
+      → llm.call_model（流式 delta 写审计）
+      → tools.DISPATCH[name](**args)   # 执行前经 supervisor 门禁
+      → 结果回喂模型，循环
+  → outbox/<id>.json + audit/<id>.jsonl + memory.record_task()
+```
+
+> 注：sandbox 需要在 `sm-butler.service` 放行 `AF_NETLINK`，否则 `ip`/`ss`（probe/network）不可用。
