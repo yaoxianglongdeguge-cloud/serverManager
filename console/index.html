@@ -254,6 +254,8 @@ let streaming = false;
 let currentTaskId = null;
 let pollTimer = null;
 let gotDone = false;
+let lastMsgSig = '';
+let syncTicks = 0;
 let streamEl = null;
 let streamBuf = '';
 let lastUsage = null;
@@ -485,6 +487,7 @@ async function newConversation() {
 async function openConversation(id) {
   currentConv = id;
   const msgs = await api('/api/conversations/' + id + '/messages');
+  lastMsgSig = msgSignature(msgs);
   renderMessages(msgs);
   loadConversations();
   const lastUser = [...msgs].reverse().find(m => m.role === 'user' && m.task_id);
@@ -632,8 +635,42 @@ function handleEvent(ev) {
     thinkingLine('⏱ 超时未完成', 'err');
   }
 }
+function msgSignature(msgs) {
+  if (!msgs || !msgs.length) return '0';
+  const last = msgs[msgs.length - 1];
+  return msgs.length + ':' + last.id;
+}
+
+// 定时拉取当前会话消息（不依赖 SSE 存活；页面可见时才拉）
+async function syncMessages(force) {
+  if (!currentConv || !token) return;
+  if (document.visibilityState === 'hidden') return;
+  try {
+    const msgs = await api('/api/conversations/' + currentConv + '/messages');
+    const sig = msgSignature(msgs);
+    if (!force && sig === lastMsgSig) return;
+    lastMsgSig = sig;
+    if (!streaming) renderMessages(msgs);
+    const lastUser = [...msgs].reverse().find(m => m.role === 'user' && m.task_id);
+    if (lastUser && !msgs.some(m => m.role === 'assistant' && m.task_id === lastUser.task_id)) {
+      pollForResult(currentConv, lastUser.task_id);
+    }
+  } catch (e) { /* 网络未就绪：下轮再试 */ }
+}
+
+setInterval(async () => {
+  if (!token) return;
+  syncTicks++;
+  await syncMessages(false);
+  // 每 3 个周期（约 12 秒）顺带刷新会话列表
+  if (syncTicks % 3 === 0 && document.visibilityState !== 'hidden' && !streaming) {
+    try { await loadConversations(); } catch (e) {}
+  }
+}, 4000);
+
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState !== 'visible' || !currentConv) return;
+  syncMessages(true);
   if (streaming) {
     // 后台期间 SSE 可能已断：确保轮询在跑
     if (!gotDone && currentTaskId) pollForResult(currentConv, currentTaskId);
