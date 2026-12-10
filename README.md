@@ -308,3 +308,27 @@ App 输入框左侧「推理:标准」按钮循环切换三档，任务 JSON 带
 - 任务上下文 = **本会话最近 20 条消息** + **最近 3 个其他会话各 4 条尾部**（帮助跨窗口短指代）；
 - 系统提示新增规则：极短指代（“C吧”“就那个”“第一个”）找不到对应选项时，**必须澄清、不许臆测执行**；
 - 注意：App 管家与外部聊天窗口不共享记忆；想让管家知道的结论，要么发进 App 会话，要么让它 remember 存为长期事实。
+
+
+## 电脑管理：结构化机器探针 probe（2026-12-10）
+
+管家从"系统状态"升级为**整机信息**：所有信息通过只读探针采集，结构化返回、自动存档、支持变化检测。
+
+| area | 内容 |
+|---|---|
+| system | OS/内核/CPU/内存/负载/启动参数/虚拟化 |
+| hardware | CPU/主板/BIOS/PCI/USB/GPU/温度/风扇/电池/SMART |
+| network | 网卡(状态/速率/双工/驱动/错误计数/WiFi SSID与信号)/地址/路由/DNS/监听端口/连接/邻居/防火墙 |
+| storage | 挂载/容量/inode/块设备/IO/RAID/LVM |
+| service | 运行服务/失败单元/timer/socket |
+| package | 已装包/可升级/安全更新/仓库 |
+| security | 监听面/失败登录/sudo/SSH 配置/防火墙/证书 |
+| logs | journal 错误/内核日志/OOM |
+| cron | crontab/系统定时/rc.local |
+| power | 电池/AC/温度 |
+| cert | TLS 证书与到期 |
+| inventory | 全量快照 + 与上次快照的差异（变化检测），自动生成 MACHINE.md 机器档案 |
+
+- 完整数据存档：`/srv/agentbox/probe/<area>-<ts>.json`；快照：`/srv/agentbox/inventory/`；
+- `MACHINE.md` 在任务开头自动注入（主机/网卡/存储/服务概况/职责约定）；
+- 技能同步更新：`system-inspection`（改用 probe）、`network-diagnostics`（新增）。
