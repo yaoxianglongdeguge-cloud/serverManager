@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 """结构化机器探针（只读）—— 电脑管理 agent 的"眼睛"
 
-设计目标：覆盖整台机器的真实信息，而不只是"系统状态"：
-- system     OS/内核/CPU/内存/负载/启动参数
-- hardware   CPU/主板/BIOS/PCI/USB/GPU/温度/风扇/电池/SMART
-- network    网卡(链路/速率/双工/错误/地址/MTU/WiFi/SSID/信号)/路由/DNS/监听端口/连接
-- storage    挂载/容量/inode/磁盘/IO/RAID/LVM/SMART 健康
-- service    systemd 服务/失败单元/timer/socket
-- package    已装包/可升级/安全更新/仓库
-- security   监听面/失败登录/sudo 用户/防火墙/SSH 配置/证书
-- logs       最近错误日志/dmesg
-- power      电池/电源/温度
-- cron       crontab/timer/开机任务
-- cert       TLS 证书与到期时间
-- inventory  全量快照 + 与上次快照的差异（变化检测）
+优先用成熟库（psutil）采集系统/网络/磁盘/传感器信息，避免手写 /proc、df、ip 解析；
+库覆盖不到的细节（网卡双工、WiFi SSID、SMART、systemctl、安全基线、日志、定时、证书）
+才调用系统命令。
 
-所有项目只读，不修改系统；结果裁剪后返回，完整数据存档到
-/srv/agentbox/probe/<area>-<ts>.json；inventory 快照存 /srv/agentbox/inventory/。
+领域：system / hardware / network / storage / service / package / security /
+      logs / cron / power / cert / inventory（全量快照 + 变化检测）
+只读；结果存档 /srv/agentbox/probe/，快照 /srv/agentbox/inventory/，
+并生成 MACHINE.md 机器档案供任务开头注入。
 """
 import json
 import os
@@ -24,6 +16,13 @@ import re
 import subprocess
 import time
 from pathlib import Path
+
+try:
+    import psutil
+    HAS_PSUTIL = True
+except Exception:  # pragma: no cover
+    psutil = None
+    HAS_PSUTIL = False
 
 BASE = Path(os.environ.get("SM_ROOT", "/srv/agentbox"))
 PROBE_DIR = BASE / "probe"
@@ -74,6 +73,26 @@ def _read(path, n=MAX_TEXT):
         return ""
 
 
+def human_secs(s):
+    try:
+        s = int(s)
+    except (TypeError, ValueError):
+        return str(s)
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    parts = []
+    if d:
+        parts.append(f"{d}天")
+    if h:
+        parts.append(f"{h}小时")
+    if m:
+        parts.append(f"{m}分钟")
+    if not parts:
+        parts.append(f"{s}秒")
+    return "".join(parts)
+
+
 # ---------------- 各领域探针 ----------------
 def probe_system():
     d = {}
@@ -81,37 +100,53 @@ def probe_system():
     d["os_release"] = {k: v.strip('"') for k, v in re.findall(r"^(\w+)=(.*)$", out, re.M)}
     d["kernel"] = sh("uname -srm")[1].strip()
     d["hostname"] = sh("hostname")[1].strip()[:200]
-    hj, _ = jsh("hostnamectl --json=short 2>/dev/null")
-    if hj:
-        try:
-            d["hostname"] = str(hj.get("Hostname") or hj.get("StaticHostname") or d["hostname"])
-        except Exception:
-            pass
-    d["uptime"] = sh("uptime -p")[1].strip() or sh("uptime")[1].strip()
-    load = sh("cat /proc/loadavg")[1].split()
-    d["load"] = load[:3]
-    d["cpu_count"] = sh("nproc")[1].strip()
-    mem = {}
-    for line in sh("cat /proc/meminfo")[1].splitlines():
-        k, v = line.split(":", 1)
-        mem[k.strip()] = v.strip()
-    d["memory"] = {k: mem.get(k) for k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")}
     d["boot_cmdline"] = sh("cat /proc/cmdline")[1].strip()[:500]
     d["virtualization"] = sh("systemd-detect-virt 2>/dev/null")[1].strip() or "none"
     d["time"] = sh("date '+%F %T %Z'")[1].strip()
+    if HAS_PSUTIL:
+        m, s = psutil.virtual_memory(), psutil.swap_memory()
+        d["uptime"] = human_secs(time.time() - psutil.boot_time())
+        d["load"] = [round(x, 2) for x in psutil.getloadavg()]
+        d["cpu_count"] = psutil.cpu_count(logical=True)
+        d["memory"] = {"MemTotal": f"{m.total // 1024} kB",
+                       "MemAvailable": f"{m.available // 1024} kB",
+                       "MemUsed": f"{(m.total - m.available) // 1024} kB",
+                       "MemPercent": m.percent,
+                       "SwapTotal": f"{s.total // 1024} kB",
+                       "SwapFree": f"{s.free // 1024} kB"}
+        d["processes"] = len(psutil.pids())
+        d["boot_time"] = time.strftime("%F %T", time.localtime(psutil.boot_time()))
+    else:
+        load = sh("cat /proc/loadavg")[1].split()
+        mem = {}
+        for line in sh("cat /proc/meminfo")[1].splitlines():
+            k, v = line.split(":", 1)
+            mem[k.strip()] = v.strip()
+        d["load"] = load[:3]
+        d["cpu_count"] = sh("nproc")[1].strip()
+        d["memory"] = {k: mem.get(k) for k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")}
+        d["uptime"] = sh("uptime -p")[1].strip()
     return d
 
 
 def probe_hardware():
     d = {}
-    lscpu, _ = jsh("lscpu -J 2>/dev/null")
-    if lscpu and lscpu.get("lscpu"):
-        want = {"Model name", "Architecture", "CPU(s)", "Thread(s) per core",
-                "Core(s) per socket", "Socket(s)", "CPU max MHz", "Vendor ID"}
-        d["cpu"] = {str(x.get("field", "")).rstrip(":"): x.get("data")
-                    for x in lscpu["lscpu"] if str(x.get("field", "")).rstrip(":") in want}
-    if not d.get("cpu"):
-        d["cpu_text"] = txt(sh("lscpu")[1], 800)
+    model = ""
+    for line in _read("/proc/cpuinfo", 4000).splitlines():
+        if line.lower().startswith("model name"):
+            model = line.split(":", 1)[1].strip()
+            break
+    cpu = {"model": model}
+    if HAS_PSUTIL:
+        cpu["logical_cores"] = psutil.cpu_count(logical=True)
+        cpu["physical_cores"] = psutil.cpu_count(logical=False)
+        try:
+            f = psutil.cpu_freq()
+            if f:
+                cpu["freq_mhz"] = {"current": round(f.current), "min": round(f.min), "max": round(f.max)}
+        except Exception:
+            pass
+    d["cpu"] = cpu
     dmi = {}
     for k, f in (("vendor", "/sys/class/dmi/id/sys_vendor"), ("product", "/sys/class/dmi/id/product_name"),
                  ("bios_version", "/sys/class/dmi/id/bios_version"),
@@ -122,11 +157,21 @@ def probe_hardware():
     d["usb"] = txt(sh("lsusb 2>/dev/null | head -30")[1], 900)
     d["gpu"] = txt(sh("nvidia-smi --query-gpu=name,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null"
                       " || lspci -nn 2>/dev/null | grep -Ei 'vga|3d|display'")[1], 600)
-    d["thermal"] = txt(sh("for z in /sys/class/thermal/thermal_zone*; do "
-                          "[ -e \"$z/temp\" ] && echo \"$(cat $z/type 2>/dev/null): $(cat $z/temp 2>/dev/null)\"; done")[1], 600)
-    d["sensors"] = txt(sh("sensors 2>/dev/null | head -30")[1], 800)
-    d["power"] = txt(sh("upower -i $(upower -e 2>/dev/null | grep -m1 battery) 2>/dev/null | "
-                        "grep -E 'state|percentage|time to' ; ls /sys/class/power_supply 2>/dev/null")[1], 500)
+    temps, fans = {}, {}
+    if HAS_PSUTIL:
+        try:
+            temps = {k: [{"label": x.label, "current": x.current} for x in v]
+                     for k, v in psutil.sensors_temperatures().items()}
+        except Exception:
+            temps = {}
+        try:
+            fans = {k: [x.current for x in v] for k, v in (psutil.sensors_fans() or {}).items()}
+        except Exception:
+            fans = {}
+    d["thermal"] = temps
+    d["fans"] = fans
+    d["thermal_sysfs"] = txt(sh("for z in /sys/class/thermal/thermal_zone*; do "
+                                "[ -e \"$z/temp\" ] && echo \"$(cat $z/type 2>/dev/null): $(cat $z/temp 2>/dev/null)\"; done")[1], 600)
     d["smart"] = txt(sh("for d in /dev/nvme?n1 /dev/sd?; do [ -b \"$d\" ] && "
                         "smartctl -H -A \"$d\" 2>/dev/null | grep -Ei 'health|Reallocated|Temperature|Wear|"
                         "Media and Data|Percentage Used' | head -8; done")[1], 1000)
@@ -135,77 +180,107 @@ def probe_hardware():
 
 def probe_network():
     d = {}
-    links, _ = jsh("ip -j link show 2>/dev/null")
-    addrs, _ = jsh("ip -j addr show 2>/dev/null")
-    routes, _ = jsh("ip -j route show 2>/dev/null")
-    stats, _ = jsh("ip -j -s link show 2>/dev/null")
-    addr_by_if = {}
-    for a in (addrs or []):
-        ifs = a.get("ifname")
-        addr_by_if[ifs] = [{"addr": i.get("local"), "prefix": i.get("prefixlen"),
-                            "family": i.get("family")} for i in (a.get("addr_info") or [])]
-    stat_by_if = {}
-    for s in (stats or []):
-        st = s.get("stats64") or s.get("stats") or {}
-        rx, tx = st.get("rx") or {}, st.get("tx") or {}
-        stat_by_if[s.get("ifname")] = {
-            "rx_bytes": rx.get("bytes"), "tx_bytes": tx.get("bytes"),
-            "rx_errors": rx.get("errors"), "tx_errors": tx.get("errors"),
-            "rx_dropped": rx.get("dropped"), "tx_dropped": tx.get("dropped")}
     nics = []
-    for l in (links or []):
-        name = l.get("ifname")
-        info = {"ifname": name, "state": l.get("operstate"), "mtu": l.get("mtu"),
-                "mac": l.get("address"), "kind": (l.get("linkinfo") or {}).get("info_kind", "physical"),
-                "addresses": addr_by_if.get(name, []), "stats": stat_by_if.get(name, {})}
-        if l.get("linkinfo", {}).get("info_kind") == "wifi" or name.startswith(("wl", "wlan")):
-            ssid = sh(f"iw dev {name} link 2>/dev/null | grep -E 'SSID|signal|bitrate'")[1]
-            info["wifi"] = txt(ssid, 400)
-        if not name.startswith(("lo", "docker", "veth", "br-", "virbr", "tun", "tap", "wg")):
-            eth = sh(f"ethtool {name} 2>/dev/null | grep -E 'Speed|Duplex|Link detected|Supported ports'")[1]
+    if HAS_PSUTIL:
+        addrs = psutil.net_if_addrs()
+        stats = psutil.net_if_stats()
+        io = psutil.net_io_counters(pernic=True)
+        for name, st in stats.items():
+            iface = {"ifname": name, "state": "up" if st.isup else "down",
+                     "speed_mbps": st.speed or None, "mtu": st.mtu,
+                     "kind": "wifi" if name.startswith(("wl", "wlan")) else "physical",
+                     "addresses": [], "stats": {}}
+            for a in addrs.get(name, []):
+                if a.family == 17:  # AF_PACKET → MAC
+                    iface["mac"] = a.address
+                    continue
+                fam = "inet" if a.family == 2 else ("inet6" if a.family == 10 else str(a.family))
+                iface["addresses"].append({"family": fam, "addr": a.address,
+                                           "netmask": a.netmask})
+            i = io.get(name)
+            if i:
+                iface["stats"] = {"rx_bytes": i.bytes_recv, "tx_bytes": i.bytes_sent,
+                                  "rx_errors": i.errin, "tx_errors": i.errout,
+                                  "rx_dropped": i.dropin, "tx_dropped": i.dropout}
+            if name == "lo":
+                continue
+            eth = sh(f"ethtool {name} 2>/dev/null | grep -E 'Speed|Duplex|Link detected'")[1]
             if eth.strip():
-                info["link_detail"] = txt(eth, 400)
-            info["driver"] = sh(f"readlink /sys/class/net/{name}/device/driver 2>/dev/null | xargs basename 2>/dev/null")[1].strip()
-        nics.append(info)
+                iface["link_detail"] = txt(eth, 300)
+            if iface["kind"] == "wifi":
+                wifi = sh(f"iw dev {name} link 2>/dev/null | grep -E 'SSID|signal|bitrate'")[1]
+                if wifi.strip():
+                    iface["wifi"] = txt(wifi, 400)
+            nics.append(iface)
+    else:
+        _, links, _ = jsh("ip -j link show")
+        for l in (links or []):
+            nics.append({"ifname": l.get("ifname"), "state": l.get("operstate"),
+                         "mtu": l.get("mtu"), "mac": l.get("address"),
+                         "kind": "physical", "addresses": [], "stats": {}})
     d["interfaces"] = nics
+    routes, _ = jsh("ip -j route show 2>/dev/null")
     d["routes"] = {"default": [r for r in (routes or []) if r.get("dst") == "default"],
                    "count": len(routes or [])}
     d["dns"] = txt(sh("cat /etc/resolv.conf 2>/dev/null | grep -vE '^#'")[1], 400)
     d["listening"] = txt(sh("ss -tulpn 2>/dev/null | awk 'NR==1 || /LISTEN/' | head -40")[1], 1500)
-    d["established"] = txt(sh("ss -tun state established 2>/dev/null | awk 'NR==1 || NR>1' | head -30")[1], 1200)
+    d["established"] = txt(sh("ss -tun state established 2>/dev/null | head -30")[1], 1200)
     d["firewall"] = txt(sh("ufw status 2>/dev/null || nft list ruleset 2>/dev/null | head -20 || "
                            "iptables -S 2>/dev/null | head -20")[1], 800)
-    d["net_dev"] = txt(sh("cat /proc/net/dev")[1], 900)
-    d["neighbors"] = txt(sh("ip -j neigh show 2>/dev/null | head -c 1200")[1], 1200)
+    if HAS_PSUTIL:
+        d["net_dev"] = {k: {"rx_bytes": v.bytes_recv, "tx_bytes": v.bytes_sent,
+                            "rx_dropped": v.dropin, "tx_dropped": v.dropout}
+                        for k, v in psutil.net_io_counters(pernic=True).items()}
+    else:
+        d["net_dev"] = txt(sh("cat /proc/net/dev")[1], 900)
+    d["neighbors"] = txt(sh("ip -j neigh show 2>/dev/null")[1], 1200)
     return d
 
 
 def probe_storage():
     d = {}
-    df = sh("df -PT -B1 2>/dev/null")[1]
     mounts = []
-    for line in df.splitlines()[1:]:
-        parts = line.split(None, 6)
-        if len(parts) < 7:
-            continue
-        dev, fstype, size, used, avail, pct, mnt = parts
-        try:
-            size_i, used_i, avail_i = int(size), int(used), int(avail)
-        except ValueError:
-            continue
-        if size_i < 64 * 1024 * 1024:
-            continue
-        if fstype in ("tmpfs", "devtmpfs", "overlay", "squashfs", "ramfs", "proc", "sysfs"):
-            continue
-        mounts.append({"mount": mnt, "device": dev, "fstype": fstype,
-                       "size_gb": round(size_i / 1e9, 1), "used_gb": round(used_i / 1e9, 1),
-                       "avail_gb": round(avail_i / 1e9, 1), "use_pct": pct})
+    if HAS_PSUTIL:
+        for p in psutil.disk_partitions(all=False):
+            if p.fstype in ("tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs"):
+                continue
+            try:
+                u = psutil.disk_usage(p.mountpoint)
+            except Exception:
+                continue
+            if u.total < 64 * 1024 * 1024:
+                continue
+            mounts.append({"mount": p.mountpoint, "device": p.device, "fstype": p.fstype,
+                           "size_gb": round(u.total / 1e9, 1), "used_gb": round(u.used / 1e9, 1),
+                           "avail_gb": round(u.free / 1e9, 1), "use_pct": f"{u.percent:.0f}%"})
+    if not mounts:
+        df = sh("df -PT -B1 2>/dev/null")[1]
+        for line in df.splitlines()[1:]:
+            parts = line.split(None, 6)
+            if len(parts) < 7:
+                continue
+            dev, fstype, size, used, avail, pct, mnt = parts
+            try:
+                size_i, used_i, avail_i = int(size), int(used), int(avail)
+            except ValueError:
+                continue
+            if size_i < 64 * 1024 * 1024 or fstype in ("tmpfs", "devtmpfs", "squashfs", "overlay"):
+                continue
+            mounts.append({"mount": mnt, "device": dev, "fstype": fstype,
+                           "size_gb": round(size_i / 1e9, 1), "used_gb": round(used_i / 1e9, 1),
+                           "avail_gb": round(avail_i / 1e9, 1), "use_pct": pct})
     d["mounts"] = mounts[:20]
     d["inode"] = txt(sh("df -iP 2>/dev/null")[1], 900)
     lsblk, _ = jsh("lsblk -J -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null")
     if lsblk:
         d["block_devices"] = lsblk.get("blockdevices", [])[:20]
-    d["io"] = txt(sh("cat /proc/diskstats 2>/dev/null | head -20")[1], 1000)
+    if HAS_PSUTIL:
+        io = psutil.disk_io_counters(perdisk=True)
+        d["io"] = {k: {"read_bytes": v.read_bytes, "write_bytes": v.write_bytes,
+                       "read_count": v.read_count, "write_count": v.write_count}
+                   for k, v in (io or {}).items() if k and not k.startswith(("loop", "ram"))}
+    else:
+        d["io"] = txt(sh("cat /proc/diskstats 2>/dev/null | head -20")[1], 1000)
     d["raid"] = txt(sh("cat /proc/mdstat 2>/dev/null | head -15")[1], 500)
     d["lvm"] = txt(sh("pvs 2>/dev/null; vgs 2>/dev/null; lvs 2>/dev/null")[1], 600)
     return d
@@ -282,12 +357,32 @@ def probe_cron():
 
 def probe_power():
     d = {}
-    d["battery"] = txt(sh("for b in /sys/class/power_supply/BAT*; do [ -e \"$b\" ] && "
-                          "echo \"$(basename $b): $(cat $b/status 2>/dev/null) $(cat $b/capacity 2>/dev/null)%\"; done")[1], 400)
+    if HAS_PSUTIL:
+        try:
+            b = psutil.sensors_battery()
+            if b:
+                sl = b.secsleft
+                try:
+                    sl = int(sl)
+                except Exception:
+                    sl = str(sl).split(".")[-1]
+                d["battery"] = {"percent": round(b.percent, 1),
+                                "plugged": b.power_plugged,
+                                "secsleft": sl}
+        except Exception:
+            pass
+        try:
+            d["temps"] = {k: [{"label": x.label, "current": x.current} for x in v]
+                          for k, v in psutil.sensors_temperatures().items()}
+        except Exception:
+            d["temps"] = {}
+    if not d.get("battery"):
+        d["battery_sysfs"] = txt(sh("for b in /sys/class/power_supply/BAT*; do [ -e \"$b\" ] && "
+                                    "echo \"$(basename $b): $(cat $b/status 2>/dev/null) $(cat $b/capacity 2>/dev/null)%\"; done")[1], 400)
     d["ac"] = txt(sh("for a in /sys/class/power_supply/A*; do [ -e \"$a\" ] && "
                      "echo \"$(basename $a): online=$(cat $a/online 2>/dev/null)\"; done")[1], 300)
-    d["thermal"] = txt(sh("for z in /sys/class/thermal/thermal_zone*; do "
-                          "[ -e \"$z/temp\" ] && echo \"$(cat $z/type 2>/dev/null): $(cat $z/temp 2>/dev/null)\"; done")[1], 500)
+    d["thermal_sysfs"] = txt(sh("for z in /sys/class/thermal/thermal_zone*; do "
+                                "[ -e \"$z/temp\" ] && echo \"$(cat $z/type 2>/dev/null): $(cat $z/temp 2>/dev/null)\"; done")[1], 500)
     d["upower"] = txt(sh("upower -i $(upower -e 2>/dev/null | grep -m1 battery) 2>/dev/null | head -20")[1], 700)
     return d
 
@@ -358,12 +453,10 @@ def build_inventory():
             prev = json.loads(cur.read_text(encoding="utf-8"))
         except Exception:
             prev = None
-    INV_DIR.mkdir(parents=True, exist_ok=True)
     (INV_DIR / f"snapshot-{time.strftime('%Y%m%d-%H%M%S')}.json").write_text(
         json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
     cur.write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
     diff = _diff(prev, inv) if prev else []
-    # 生成机器档案（供管家任务开头注入）
     try:
         sysd = inv.get("system", {})
         nets = inv.get("network", {}).get("interfaces", [])
@@ -373,15 +466,18 @@ def build_inventory():
                 continue
             ips = ", ".join(a.get("addr", "") for a in n.get("addresses", [])
                             if a.get("family") == "inet" and a.get("addr"))
-            nic_lines.append(f"- {n.get('ifname')} ({n.get('kind')}, {n.get('state')}, "
-                             f"{n.get('link_detail', '').replace(chr(10), ' ') or ''}): {ips or '无 IPv4'}")
-        svc = inv.get("service", {})
+            nic_lines.append(f"- {n.get('ifname')} ({n.get('state')}, "
+                             f"{n.get('speed_mbps') or '?'}Mbps): {ips or '无 IPv4'}")
         stor = inv.get("storage", {}).get("mounts", [])
+        svc = inv.get("service", {})
         md = [
             f"# MACHINE 档案（{inv['ts']}）",
             f"- 主机: {sysd.get('hostname')} / {sysd.get('os_release', {}).get('PRETTY_NAME')}",
-            f"- 内核: {sysd.get('kernel')} / CPU: {sysd.get('cpu_count')} 核 / 负载: {' '.join(sysd.get('load') or [])}",
-            f"- 内存: {sysd.get('memory', {}).get('MemTotal')} (可用 {sysd.get('memory', {}).get('MemAvailable')})",
+            f"- 内核: {sysd.get('kernel')} / CPU: {sysd.get('cpu_count')} 核 / "
+            f"负载: {' '.join(str(x) for x in (sysd.get('load') or []))}",
+            f"- 内存: {sysd.get('memory', {}).get('MemTotal')} "
+            f"(可用 {sysd.get('memory', {}).get('MemAvailable')})",
+            f"- 运行进程: {sysd.get('processes')}",
             "",
             "## 网卡",
             *nic_lines,
@@ -390,7 +486,7 @@ def build_inventory():
             *[f"- {m['mount']} {m['fstype']} {m['used_gb']}/{m['size_gb']}GB ({m['use_pct']})"
               for m in stor[:6]],
             "",
-            f"## 服务: 运行 {svc.get('running_count')} 个；失败单元见 probe(service)",
+            f"## 服务: 运行 {svc.get('running_count')} 个；失败 {svc.get('failed_count')} 个",
             "",
             "## 职责约定",
             "- 只读优先；变更前先备份、变更后必须验证并留证据。",
@@ -459,11 +555,11 @@ def _summary(inv):
         "host": sysd.get("hostname"), "kernel": sysd.get("kernel"),
         "cpu_cores": sysd.get("cpu_count"), "load": sysd.get("load"),
         "nics": [{"ifname": n.get("ifname"), "state": n.get("state"),
-                  "mac": n.get("mac"), "addrs": [a.get("addr") for a in n.get("addresses", [])
-                                                 if a.get("family") == "inet"]} for n in nets],
+                  "speed_mbps": n.get("speed_mbps"),
+                  "addrs": [a.get("addr") for a in n.get("addresses", [])
+                            if a.get("family") == "inet"]} for n in nets],
         "mounts": [{"mount": m["mount"], "use_pct": m["use_pct"], "used_gb": m["used_gb"]}
                    for m in stor[:6]],
-        "failed_units": len([l for l in str(inv.get("service", {}).get("failed", "")).splitlines()
-                             if ".service" in l or ".mount" in l]),
+        "failed_units": inv.get("service", {}).get("failed_units", []),
         "running_services": inv.get("service", {}).get("running_count"),
     }
