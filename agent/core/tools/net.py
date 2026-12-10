@@ -4,6 +4,7 @@ import json
 import urllib.error
 import urllib.request
 
+from core import redact
 from core.config import *  # noqa: F401,F403
 from .paths import truncate_output
 
@@ -25,5 +26,8 @@ def tool_http_fetch(url: str, method: str = "GET", body=None, headers=None):
     except Exception as e:
         return {"error": f"出口代理请求失败：{e}"}
     if isinstance(data.get("body"), str):
-        data["body"] = truncate_output(data["body"], MAX_OUTPUT * 2)
+        body, redacted = redact.redact_text(data["body"])
+        data["body"] = truncate_output(body, MAX_OUTPUT * 2)
+        if redacted:
+            data["redacted_count"] = redacted
     return data

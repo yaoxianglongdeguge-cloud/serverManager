@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 
+from core import redact
 from core.config import *  # noqa: F401,F403
 from .paths import read_path, safe_path, truncate_output
 
@@ -10,9 +11,12 @@ def tool_read(path: str, offset: int = 1, limit: int = 400):
     p = read_path(path)
     if not p.is_file():
         return {"error": f"不是文件：{path}"}
+    if redact.ENABLED and redact.is_sensitive_path(p):
+        return redact.sensitive_meta(p)
     if p.stat().st_size > 4 * 1024 * 1024:
         return {"error": "文件过大（>4MB），请用 shell 分块读取"}
-    lines = p.read_text(errors="replace").splitlines()
+    text, redacted_count = redact.redact_text(p.read_text(errors="replace"))
+    lines = text.splitlines()
     offset = max(1, int(offset))
     limit = max(1, min(int(limit), 2000))
     chunk = lines[offset - 1: offset - 1 + limit]
@@ -20,8 +24,12 @@ def tool_read(path: str, offset: int = 1, limit: int = 400):
     body = "\n".join(numbered)
     if len(body) > MAX_OUTPUT:
         body = truncate_output(body)
-    return {"path": str(p), "total_lines": len(lines), "offset": offset,
-            "shown": len(chunk), "content": body}
+    out = {"path": str(p), "total_lines": len(lines), "offset": offset,
+           "shown": len(chunk), "content": body}
+    if redacted_count:
+        out["redacted_count"] = redacted_count
+        out["redacted_note"] = "输出中的密钥/密码样式已被脱敏（***）"
+    return out
 
 
 def tool_write_file(path: str, content: str):
@@ -105,10 +113,15 @@ def tool_grep(pattern: str, path: str = ".", include: str = None):
         return {"error": f"路径不存在：{path}"}
     hits = []
     for f in targets:
+        if redact.ENABLED and redact.is_sensitive_path(f):
+            continue
         try:
             for i, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
                 if rx.search(line):
-                    hits.append({"file": str(f), "line": i, "text": line[:300]})
+                    hit_text = line[:300]
+                    if redact.ENABLED:
+                        hit_text = redact.redact_text(hit_text)[0]
+                    hits.append({"file": str(f), "line": i, "text": hit_text})
                     if len(hits) >= 200:
                         break
         except Exception:

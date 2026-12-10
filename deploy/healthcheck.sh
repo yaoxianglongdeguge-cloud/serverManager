@@ -166,6 +166,13 @@ chk "记忆模块测试通过" '/opt/sm-venv/bin/python /srv/serverManager/tests
 chk "会话摘要列存在" '/home/mryao/opt/mysql/bin/mysql -S /tmp/mysql.sock -uroot -N -e "USE servermanager; SHOW COLUMNS FROM conversations" 2>/dev/null | grep -q summary'
 
 echo
+echo "[16] 敏感内容脱敏"
+chk "脱敏模块存在" 'test -f /srv/serverManager/agent/core/redact.py'
+chk "工具已接入脱敏" 'grep -q "from core import redact" /srv/serverManager/agent/core/tools/files.py && grep -q "from core import redact" /srv/serverManager/agent/core/tools/shell.py'
+chk "脱敏单元测试通过" '/opt/sm-venv/bin/python /srv/serverManager/tests/test_redact.py >/dev/null 2>&1'
+chk "审计中无明文 token" '! grep -rqE "SM_CONSOLE_TOKEN=[0-9a-f]{20,}" /srv/agentbox/audit 2>/dev/null'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)

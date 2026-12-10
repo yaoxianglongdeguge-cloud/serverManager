@@ -8,6 +8,7 @@ serverManager/
 │   │   ├── config.py           # 统一环境变量/路径处理器（唯一读取 env 的地方）
 │   │   ├── prompts.py          # 所有提示词（系统提示/模式/规划器/子代理）
 │   │   ├── policy.py           # 命令策略：危险命令拦截 + 只读/变更判断
+│   │   ├── redact.py          # 敏感内容脱敏（读得到但不回显）
 │   │   ├── audit.py            # 审计 JSONL
 │   │   ├── usage.py            # token/费用统计
 │   │   ├── skills.py           # 技能库加载
@@ -117,3 +118,9 @@ inbox/<id>.json → butler.main() → run_task()
 - **滚动摘要（压缩）**：消息超过 `SM_SUMMARY_TRIGGER`（默认 30）时，把较早消息压缩进
   `conversations.summary`（保留最近 `SM_SUMMARY_KEEP` 条原文）；`build_prompt` = 摘要 + 最近消息 + 跨会话尾部。
   摘要由本地 LLM 代理生成（`SM_SUMMARY_MODEL`，默认 deepseek-chat），失败不影响主流程。
+
+## 安全：敏感内容脱敏（2026-12-10）
+
+`core/redact.py`：敏感文件只返回元信息；普通文本里的密钥样式替换为 `***`；
+接入 `core/tools/{files,shell,net}.py`（子代理同源生效）。历史数据用
+`tools/cleanup-redact-history.py` 一次性清理（审计 JSONL / 记忆 / MySQL）。

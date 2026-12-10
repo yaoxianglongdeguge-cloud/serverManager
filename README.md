@@ -339,3 +339,13 @@ App 输入框左侧「推理:标准」按钮循环切换三档，任务 JSON 带
 - SQLite 后端：facts + tasks + FTS5(trigram) 中文全文检索（BM25）+ LIKE 兜底；只注入可信事实。
 - 上下文压缩：会话消息超过 30 条自动滚动摘要（`SM_SUMMARY_TRIGGER`），保留最近 12 条原文（`SM_SUMMARY_KEEP`）；
   摘要服务用本地 LLM 代理（`SM_SUMMARY_MODEL`）。
+
+## 安全：敏感内容脱敏（可读但不可回显）
+
+- 敏感文件（`/etc/serverManager/*.env`、`tls/key.pem`、`/etc/shadow`、`~/.ssh/*`、私钥等）
+  **不返回内容**，只返回元信息（存在性/大小/权限/修改时间）；
+- 普通输出中的密钥样式（`KEY=xxx`、`sk-xxx`、`Bearer xxx`、PRIVATE KEY 块、超长 hex）
+  自动替换为 `***`；
+- 覆盖 `read` / `grep` / `shell` / `http_fetch`，子代理（delegate）同源生效；
+- 配置：`SM_REDACT=0` 可关闭（不建议）；
+- 历史泄露清理工具：`tools/cleanup-redact-history.py`（审计/记忆/MySQL）。

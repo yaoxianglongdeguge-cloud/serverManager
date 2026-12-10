@@ -2,6 +2,7 @@
 """shell 工具。"""
 import subprocess
 
+from core import redact
 from core.config import *  # noqa: F401,F403
 from core.policy import blocked_reason, command_mutates
 from .paths import truncate_output
@@ -27,7 +28,14 @@ def tool_shell(command: str, cwd: str = None, timeout: int = None):
         out = p.stdout
         if p.stderr:
             out += "\n[stderr]\n" + p.stderr
-        return {"exit_code": p.returncode, "output": truncate_output(out),
-                "mutated": command_mutates(command)}
+        redacted = 0
+        if redact.ENABLED:
+            out, redacted = redact.redact_text(out)
+        res = {"exit_code": p.returncode, "output": truncate_output(out),
+               "mutated": command_mutates(command)}
+        if redacted:
+            res["redacted_count"] = redacted
+            res["redacted_note"] = "输出中的密钥/密码样式已被脱敏（***）"
+        return res
     except subprocess.TimeoutExpired:
         return {"error": f"命令超时（>{tmo}s）", "command": command, "mutated": True}
