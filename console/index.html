@@ -265,7 +265,7 @@
     </div>
     <div id="composer">
       <div id="inputBox">
-        <textarea id="input" placeholder="给管家发消息…" rows="1"></textarea>
+        <textarea id="input" placeholder="给管家发消息…（Enter 换行，点 ↑ 发送）" rows="1"></textarea>
         <button id="btnSend" title="发送">↑</button>
       </div>
       <button class="ghost" id="btnCancel" style="display:none">停止</button>
@@ -801,7 +801,12 @@ $('#btnSend').onclick = send;
 $('#btnSide').onclick = () => document.body.classList.toggle('side-open');
 $('#backdrop').onclick = closeSide;
 $('#input').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  // 普通 Enter：换行（默认行为，不拦截）
+  // Ctrl/Cmd + Enter：发送（桌面端快捷键；手机端用右侧 ↑ 按钮）
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+    e.preventDefault();
+    send();
+  }
 });
 $('#input').addEventListener('input', () => {
   const el = $('#input');
