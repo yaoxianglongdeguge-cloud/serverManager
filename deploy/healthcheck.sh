@@ -65,7 +65,8 @@ echo "[6] 审计与仓库"
 audit_n=$(ls /srv/agentbox/audit/*.jsonl 2>/dev/null | wc -l)
 chk "审计日志存在（任务数 >= 1）" "[ $audit_n -ge 1 ]" "现有 $audit_n 个任务审计"
 chk "git 仓库分支为 main" "git -C /srv/serverManager rev-parse --abbrev-ref HEAD | grep -qx main"
-chk "git 工作区干净（可选）" "test -z \"\$(git -C /srv/serverManager status --porcelain)\""
+git_dirty=$(git -C /srv/serverManager status --porcelain 2>/dev/null)
+if [ -z "$git_dirty" ]; then ok "git 工作区干净（可选）"; else skip "git 工作区干净（可选）" "有未提交改动"; fi
 
 echo
 echo "[7] 记忆层"
@@ -178,6 +179,15 @@ chk "自动事实抽取模块存在" 'test -f /srv/serverManager/agent/core/memo
 chk "自动抽取配置存在" 'grep -q "AUTO_FACTS_ENABLED" /srv/serverManager/agent/core/config.py'
 chk "probe 缓存配置存在" 'grep -q "PROBE_CACHE_SEC" /srv/serverManager/agent/core/config.py'
 chk "自动抽取+缓存测试通过" '/opt/sm-venv/bin/python /srv/serverManager/tests/test_autofacts.py >/dev/null 2>&1'
+
+echo
+echo "[18] 备份与告警"
+chk "备份目录存在" 'test -d /srv/backups/daily'
+chk "48h 内有文件备份" 'find /srv/backups/daily -name "sm-*.tar.gz" -mtime -2 2>/dev/null | grep -q .'
+chk "48h 内有 MySQL 备份" 'find /srv/backups/daily -name "mysql-*.sql.gz" -mtime -2 2>/dev/null | grep -q .'
+chk "备份 timer 启用" 'systemctl is-enabled --quiet sm-backup.timer'
+chk "健康巡检 timer 启用" 'systemctl is-enabled --quiet sm-healthcheck-watch.timer'
+chk "告警脚本存在" 'test -x /srv/serverManager/deploy/sm-alert.py'
 
 echo
 echo "[9] API Key 隔离（需要 root）"

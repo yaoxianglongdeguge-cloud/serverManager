@@ -1,0 +1,8 @@
+﻿[Unit]
+Description=serverManager health check watcher (alerts on failure)
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/srv/serverManager/deploy/sm-healthcheck-watch.sh
+Nice=10

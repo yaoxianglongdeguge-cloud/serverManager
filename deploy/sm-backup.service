@@ -1,0 +1,14 @@
+﻿[Unit]
+Description=serverManager daily backup (configs + audit + memory + MySQL)
+After=network.target mysql.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/srv/serverManager/deploy/sm-backup.sh
+TimeoutStartSec=900
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target
