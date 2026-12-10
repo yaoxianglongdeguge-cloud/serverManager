@@ -133,6 +133,14 @@ def main():
                         elapsed_sec=out.get("elapsed_sec") or 0.0)
                 except Exception as e:
                     print(f"[butler] memory record error: {e}", flush=True)
+                # 自动事实抽取（失败不影响任务）
+                try:
+                    from core.memory import autofacts as _autofacts
+                    facts = _autofacts.run(task, out.get("result") or "", audit=audit)
+                    if facts:
+                        print(f"[butler] facts auto-extracted: {len(facts)}", flush=True)
+                except Exception as e:
+                    print(f"[butler] autofacts error: {e}", flush=True)
                 audit.log("usage", **usage)
                 audit.log("task_end", status=out["status"],
                           elapsed_sec=out["elapsed_sec"], model=out["model"])

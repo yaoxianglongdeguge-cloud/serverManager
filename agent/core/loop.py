@@ -92,6 +92,30 @@ def _run_tool_call(tc):
             audit.log("supervisor", tool=name, decision="allow",
                       risk=verdict.get("risk"), reason=verdict.get("reason"),
                       source=verdict.get("source"))
+    # 任务内 probe 缓存：同一任务 30 秒内重复采集直接复用（detail=true 不缓存）
+    if name == "probe" and PROBE_CACHE_SEC > 0:
+        try:
+            area = str(args.get("area") or "system").lower()
+            detail = bool(args.get("detail"))
+            key = f"{area}:{detail}"
+            cache = _CURRENT.setdefault("probe_cache", {})
+            hit = cache.get(key)
+            if hit and not detail and time.time() - hit[0] < PROBE_CACHE_SEC:
+                res = dict(hit[1])
+                res["cached"] = True
+                res["cache_age_sec"] = round(time.time() - hit[0], 1)
+                if audit:
+                    audit.log("probe_cache_hit", area=area, age_sec=res["cache_age_sec"])
+                return res
+            out = fn(**args)
+            if not detail and isinstance(out, dict) and not out.get("error"):
+                cache[key] = (time.time(), out)
+            return out
+        except TypeError as e:
+            return {"error": f"工具参数不匹配：{e}"}
+        except Exception as e:
+            return {"error": f"工具执行异常：{e}"}
+
     try:
         return fn(**args)
     except TypeError as e:

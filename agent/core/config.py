@@ -48,3 +48,8 @@ for d in (INBOX, OUTBOX, WORK, AUDIT, PROCESSED, CANCEL):
 MEMORY_BACKEND = os.environ.get("SM_MEMORY_BACKEND", "sqlite")
 MEMORY_DB = Path(os.environ.get("SM_MEMORY_DB", str(BASE / "memory" / "memory.db")))
 MEMORY_CONTEXT_CHARS = int(os.environ.get("SM_MEMORY_CONTEXT_CHARS", "1800"))
+
+# ---------- 自动事实抽取 / 工具缓存 ----------
+AUTO_FACTS_ENABLED = os.environ.get("SM_AUTO_FACTS", "1") not in ("0", "false", "no")
+AUTO_FACTS_MODEL = os.environ.get("SM_AUTO_FACTS_MODEL", "deepseek-chat")
+PROBE_CACHE_SEC = int(os.environ.get("SM_PROBE_CACHE_SEC", "30"))

@@ -21,7 +21,8 @@ serverManager/
 │   │   ├── memory/           # 记忆模块（可拔插后端）
 │   │   │   ├── base.py         # MemoryBackend 接口
 │   │   │   ├── sqlite_backend.py # SQLite + FTS5（默认）
-│   │   │   └── __init__.py     # 统一接口 + 后端注册表
+│   │   │   ├── __init__.py     # 统一接口 + 后端注册表
+│   │   │   └── autofacts.py    # 任务后自动事实抽取（trust 策略）
 │   │   └── tools/              # 工具包（按类别拆分）
 │   │       ├── __init__.py     # 注册表：TOOLS / DISPATCH / PARALLEL_SAFE
 │   │       ├── paths.py        # read_path / safe_path / truncate_output
@@ -124,3 +125,10 @@ inbox/<id>.json → butler.main() → run_task()
 `core/redact.py`：敏感文件只返回元信息；普通文本里的密钥样式替换为 `***`；
 接入 `core/tools/{files,shell,net}.py`（子代理同源生效）。历史数据用
 `tools/cleanup-redact-history.py` 一次性清理（审计 JSONL / 记忆 / MySQL）。
+
+## 记忆自动增长 + 任务内缓存（2026-12-10）
+
+- `core/memory/autofacts.py`：任务结束后抽取稳定事实；user→trust=1、observed→trust=0；密钥样式丢弃。
+  butler 在 `record_task` 之后调用（失败不影响任务，outbox 先写、事实随后 1~2s 落库）。
+- `core/loop.py`：`probe` 任务内缓存（`PROBE_CACHE_SEC`，默认 30s；`detail=true` 不缓存），
+  审计记录 `probe_cache_hit`。

@@ -349,3 +349,11 @@ App 输入框左侧「推理:标准」按钮循环切换三档，任务 JSON 带
 - 覆盖 `read` / `grep` / `shell` / `http_fetch`，子代理（delegate）同源生效；
 - 配置：`SM_REDACT=0` 可关闭（不建议）；
 - 历史泄露清理工具：`tools/cleanup-redact-history.py`（审计/记忆/MySQL）。
+
+## 记忆自动增长 + 任务内缓存
+
+- **自动事实抽取**：每个任务结束后，用便宜模型从（任务, 结果）抽取 ≤5 条稳定事实：
+  用户明确说过的 → `trust=1`（会注入上下文）；工具观察到的 → `trust=0`（可检索、不自动注入）；
+  含密钥样式的条目直接丢弃。配置：`SM_AUTO_FACTS=0` 关闭，`SM_AUTO_FACTS_MODEL` 指定模型。
+- **任务内 probe 缓存**：同一任务 30 秒内重复 `probe` 同区域直接复用（`detail=true` 不缓存），
+  减少重复采集；配置：`SM_PROBE_CACHE_SEC`（0 关闭）。

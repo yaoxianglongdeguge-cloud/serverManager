@@ -173,6 +173,13 @@ chk "脱敏单元测试通过" '/opt/sm-venv/bin/python /srv/serverManager/tests
 chk "审计中无明文 token" '! grep -rqE "SM_CONSOLE_TOKEN=[0-9a-f]{20,}" /srv/agentbox/audit 2>/dev/null'
 
 echo
+echo "[17] 记忆自动增长与工具缓存"
+chk "自动事实抽取模块存在" 'test -f /srv/serverManager/agent/core/memory/autofacts.py'
+chk "自动抽取配置存在" 'grep -q "AUTO_FACTS_ENABLED" /srv/serverManager/agent/core/config.py'
+chk "probe 缓存配置存在" 'grep -q "PROBE_CACHE_SEC" /srv/serverManager/agent/core/config.py'
+chk "自动抽取+缓存测试通过" '/opt/sm-venv/bin/python /srv/serverManager/tests/test_autofacts.py >/dev/null 2>&1'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)
