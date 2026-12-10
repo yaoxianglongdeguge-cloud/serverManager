@@ -252,6 +252,8 @@ let token = localStorage.getItem('sm_token') || '';
 let currentConv = null;
 let streaming = false;
 let currentTaskId = null;
+let pollTimer = null;
+let gotDone = false;
 let streamEl = null;
 let streamBuf = '';
 let lastUsage = null;
@@ -475,6 +477,11 @@ async function openConversation(id) {
   const msgs = await api('/api/conversations/' + id + '/messages');
   renderMessages(msgs);
   loadConversations();
+  const lastUser = [...msgs].reverse().find(m => m.role === 'user' && m.task_id);
+  if (lastUser && !msgs.some(m => m.role === 'assistant' && m.task_id === lastUser.task_id)) {
+    thinkingLine('▶ 任务执行中，等待结果（服务端会兜底落库）…');
+    pollForResult(id, lastUser.task_id);
+  }
 }
 function bubble(role, content) {
   const d = document.createElement('div');
@@ -538,6 +545,31 @@ async function streamTask(taskId) {
     }
   }
 }
+async function pollForResult(cid, taskId) {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  const started = Date.now();
+  pollTimer = setInterval(async () => {
+    if (Date.now() - started > 15 * 60 * 1000) {
+      clearInterval(pollTimer); pollTimer = null;
+      thinkingLine('⚠ 等待结果超时，请刷新页面', 'err'); return;
+    }
+    if (currentConv !== cid) { clearInterval(pollTimer); pollTimer = null; return; }
+    try {
+      const msgs = await api('/api/conversations/' + cid + '/messages');
+      const asst = msgs.find(m => m.role === 'assistant' && m.task_id === taskId);
+      if (asst) {
+        clearInterval(pollTimer); pollTimer = null;
+        if (streamEl) { streamEl.remove(); streamEl = null; streamBuf = ''; }
+        renderMessages(msgs);
+        thinkingLine('完成（已从服务端同步）');
+        streaming = false; $('#btnSend').disabled = false;
+        $('#btnCancel').style.display = 'none'; currentTaskId = null;
+        loadConversations();
+      }
+    } catch (e) { /* 单次失败忽略，下轮重试 */ }
+  }, 3000);
+}
+
 function handleEvent(ev) {
   if (ev.type === 'accepted') {
     if (ev.task_id) currentTaskId = ev.task_id;
@@ -573,6 +605,7 @@ function handleEvent(ev) {
   } else if (ev.type === 'status') {
     thinkingLine('▶ ' + ev.text);
   } else if (ev.type === 'done') {
+    gotDone = true;
     if (streamEl) { streamEl.remove(); streamEl = null; streamBuf = ''; }
     const content = ev.status === 'done' ? (ev.result || '(空)')
       : ('任务失败：' + (ev.error || ev.result || ev.status));
@@ -603,8 +636,10 @@ async function send() {
     const r = await api('/api/conversations/' + currentConv + '/messages',
       {method: 'POST', body: JSON.stringify({text, mode, reasoning})});
     currentTaskId = r.task_id;
+    gotDone = false;
     $('#btnCancel').style.display = 'inline-block';
     await streamTask(r.task_id);
+    if (!gotDone) await pollForResult(currentConv, r.task_id);
   } catch (e) {
     thinkingLine('出错：' + e.message, 'err');
   } finally {

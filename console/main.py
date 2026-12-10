@@ -14,6 +14,7 @@
 - 用户 smweb：只能写 /srv/agentbox，没有 sudo/外网
 """
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 import time
@@ -146,7 +147,45 @@ def ensure_schema():
 
 ensure_schema()
 
-app = FastAPI(title="serverManager Console", docs_url=None, redoc_url=None)
+async def watch_outbox():
+    """服务端兜底：不依赖任何前端连接，轮询 outbox 并把结果落库。
+
+    修复“前端关闭/断线后回复不落库、任务永远 queued”的问题；
+    与 SSE 里的 persist_result 幂等共存（已存在 assistant 消息则跳过）。
+    """
+    while True:
+        try:
+            with SessionLocal() as s:
+                pending = list(s.scalars(
+                    select(Task).where(Task.status.in_(["queued", "running"]))
+                    .order_by(Task.created_at.desc()).limit(300)))
+            for t in pending:
+                out = OUTBOX / f"{t.id}.json"
+                if not out.exists():
+                    continue
+                try:
+                    data = json.loads(out.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                await asyncio.to_thread(persist_result, t.id, data)
+            await asyncio.sleep(1.5)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[watcher] {e}", flush=True)
+            await asyncio.sleep(3)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    watcher = asyncio.create_task(watch_outbox())
+    try:
+        yield
+    finally:
+        watcher.cancel()
+
+
+app = FastAPI(lifespan=lifespan, title="serverManager Console", docs_url=None, redoc_url=None)
 
 
 # ---------------- 鉴权 ----------------
