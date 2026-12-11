@@ -5,6 +5,7 @@
 必要边界：C 执行边界（改监督者/策略/审计/网络白名单）；D 灾难自毁（rm -rf 系统、格式化写盘）。
 其余默认允许：防火墙普通规则、cron、启停服务、装软件、改配置、挂载、任意本机读写。
 """
+import ipaddress
 import os
 import re
 
@@ -124,8 +125,14 @@ def _targets_allowed_by_slave(text: str) -> bool:
     if not allow:
         return False
     ips = set(_IP_RE.findall(text))
-    if ips and ips <= allow:
-        return True
+    if ips:
+        try:
+            if all(any(ipaddress.ip_address(ip) in ipaddress.ip_network(a, strict=False)
+                       for a in allow if "/" in a or a == ip)
+                   for ip in ips):
+                return True
+        except Exception:
+            pass
     for tok in re.split(r"[\s;|&'\"]+", text):
         tok = tok.split("@")[-1].split(":")[0].strip().lower()
         if tok and tok in allow:

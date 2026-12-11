@@ -8,14 +8,13 @@ A 攻击/入侵外部主机；B 对外发消息/发数据；C 执行边界；D �
 """
 import json
 import os
-import re
 import socket
 import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from core.policy import HARD_DENY, PROTECTED_WRITE
+from core.policy import PROTECTED_WRITE, hard_deny_reason
 
 SOCK = os.environ.get("SM_SUPERVISOR_SOCK", "/run/sm-supervisor.sock")
 LOG = Path(os.environ.get("SM_SUPERVISOR_LOG", "/srv/agentbox/audit/supervisor.jsonl"))
@@ -42,10 +41,7 @@ def _host(url):
 
 
 def _first_deny(text):
-    for pat, why in HARD_DENY:
-        if re.search(pat, text):
-            return why
-    return None
+    return hard_deny_reason(text)
 
 
 def classify(req):
