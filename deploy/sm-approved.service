@@ -1,0 +1,13 @@
+[Unit]
+Description=serverManager human-approval executor (executes only user-approved requests)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/opt/sm-venv/bin/python /srv/serverManager/agent/approved.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
