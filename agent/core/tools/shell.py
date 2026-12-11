@@ -20,6 +20,7 @@ def tool_shell(command: str, cwd: str = None, timeout: int = None):
         "HOME": str(WORK),
         "LANG": "C.UTF-8",
         "TERM": "dumb",
+        "SM_FROM_AGENT": "1",
     }
     tmo = min(int(timeout or SHELL_TIMEOUT), 600)
     try:

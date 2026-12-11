@@ -49,31 +49,53 @@ READ_ONLY_CMDS = {
 }
 
 
+SAFE_BUILTINS = {
+    "cd", "pushd", "popd", "export", "set", "unset", "alias", "unalias",
+    "source", ".", "printf", "read", "let", "shift", "return", "break",
+    "continue", "wait", "jobs", "fg", "bg", "history", "true", "false",
+    ":", "[", "test", "echo", "eval", "exec",
+}
+
+
+def _verb(segment: str):
+    """取一个简单命令的动词（跳过 FOO=bar 前缀、路径）。"""
+    for tok in segment.split():
+        m = re.match(r"^[A-Za-z0-9_.\-/]+", tok)
+        if not m:
+            continue
+        cand = m.group(0)
+        if "=" in tok and cand.split("=")[0].isidentifier():
+            continue
+        return cand.rsplit("/", 1)[-1]
+    return None
+
+
 def command_mutates(command: str) -> bool:
-    """粗略判断命令是否会改变系统状态；读取类命令不强制验证。"""
+    """判断 shell 命令是否会改变系统状态（逐段判断，读取类不强制验证）。"""
+    if not command:
+        return False
+    # 明确写操作
     if re.search(r"(^|[;&|]\s*)(rm|mv|cp|mkdir|rmdir|touch|tee|chmod|chown|ln|"
                  r"systemctl\s+(restart|start|stop|reload|enable|disable)|"
                  r"apt(-get)?\s+(install|remove|purge|upgrade)|pip\s+install|"
                  r"npm\s+i|git\s+(push|commit|checkout|reset)|sed\s+-i|"
                  r"dd\s+if=|kill\s|pkill|killall|truncate|install\s)", command):
         return True
-    first = command.strip().split()
-    if not first:
-        return False
-    if first[0] in ("for", "while", "if", "case", "until", "do", "then", "else",
-                    "fi", "done", "{", "(", "!"):
-        return False  # 控制结构本身不写系统；内部命令由上方正则判断
-    cmd = first[0]
-    # 去掉 shell 分隔符/重定向等标点（如 "uptime;"），并跳过 FOO=bar 形式的环境变量前缀
-    for tok in first:
-        m = re.match(r"^[A-Za-z0-9_.\-]+", tok)
-        if not m:
+    # 重定向写文件（> / >>，排除 >/dev/null 与 2>&1）
+    for m in re.finditer(r"(?<![0-9])>>?\s*([^\s;&|]+)", command):
+        target = m.group(1)
+        if target in ("/dev/null", "&1", "&2"):
             continue
-        cand = m.group(0)
-        if "=" in tok and cand and tok.split("=", 1)[0].isidentifier():
-            continue
-        cmd = cand
-        break
-    if cmd in ("python3", "python") and re.search(r"\bopen\([^)]*,\s*['\"][wa]", command):
         return True
-    return cmd not in READ_ONLY_CMDS
+    # 按 ; && || | & 分段，逐段看动词
+    for seg in re.split(r"\s*(?:;|&&|\|\||\||&)\s*", command):
+        seg = seg.strip()
+        if not seg:
+            continue
+        cmd = _verb(seg)
+        if not cmd:
+            continue
+        if cmd in SAFE_BUILTINS or cmd in READ_ONLY_CMDS:
+            continue
+        return True
+    return False

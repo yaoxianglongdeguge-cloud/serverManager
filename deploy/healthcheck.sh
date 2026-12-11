@@ -53,8 +53,8 @@ fi
 
 echo
 echo "[5] 端到端任务（真实调用 DeepSeek + shell）"
-if [ "${SM_HC_QUICK:-0}" = "1" ]; then
-  skip "任务闭环（提交→模型→返回）" "快速巡检模式跳过（省时省钱）"
+if [ "${SM_HC_QUICK:-0}" = "1" ] || [ "${SM_FROM_AGENT:-0}" = "1" ]; then
+  skip "任务闭环（提交→模型→返回）" "快速/代理内运行，跳过端到端任务（避免自锁）"
 else
   task_out=$(python3 /srv/serverManager/agent/sm_task.py "只回复四个字：部署正常" --timeout=150 2>&1 | tail -5)
   if echo "$task_out" | grep -q '\[done\]'; then
