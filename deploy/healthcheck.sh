@@ -205,6 +205,7 @@ chk "从机白名单配置存在" 'test -f /etc/serverManager/slave-hosts.conf'
 chk "出口白名单支持从机 IP" 'grep -q "slave-hosts" /srv/serverManager/deploy/sm-egress-sync.sh'
 chk "send_mail 工具已注册" 'grep -q "send_mail" /srv/serverManager/agent/core/tools/__init__.py'
 chk "邮件配置存在" 'test -f /etc/serverManager/mail.env'
+chk "发信助手 sm-maild 运行中" 'systemctl is-active --quiet sm-maild'
 
 echo
 echo "[9] API Key 隔离（需要 root）"
