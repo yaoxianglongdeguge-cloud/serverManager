@@ -30,6 +30,36 @@ def _env():
 def tool_send_mail(to: str = None, subject: str = "", body: str = "",
                    attachments: list = None):
     """发送邮件；attachments 为本地文件路径列表（总大小 <=20MB）。"""
+    # 沙箱优先：走 maild socket（仅传内容，不需要读 mail.env）
+    if os.path.exists(MAILD_SOCK):
+        try:
+            files, total = [], 0
+            for pth in (attachments or []):
+                fp = Path(str(pth))
+                if not fp.is_file():
+                    return {"error": f"附件不存在：{pth}"}
+                total += fp.stat().st_size
+                if total > MAX_ATTACH:
+                    return {"error": f"附件总大小超过 {MAX_ATTACH // 1024 // 1024}MB"}
+                files.append({"name": fp.name,
+                              "b64": base64.b64encode(fp.read_bytes()).decode()})
+            req = json.dumps({"to": to, "subject": subject or "serverManager 通知",
+                              "body": body or "", "attachments": files},
+                             ensure_ascii=False).encode() + b"\n"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(120)
+                s.connect(MAILD_SOCK)
+                s.sendall(req)
+                buf = b""
+                while b"\n" not in buf:
+                    c = s.recv(65536)
+                    if not c:
+                        break
+                    buf += c
+            return json.loads(buf.decode("utf-8", "replace") or "{}")
+        except Exception as e:
+            return {"error": f"maild 调用失败：{e}"}
+
     env = _env()
     addr = env.get("SM_MAIL_ADDR", "")
     auth = env.get("SM_MAIL_AUTHCODE", "")
