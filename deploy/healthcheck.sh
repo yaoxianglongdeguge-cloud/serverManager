@@ -53,18 +53,22 @@ fi
 
 echo
 echo "[5] 端到端任务（真实调用 DeepSeek + shell）"
-task_out=$(python3 /srv/serverManager/agent/sm_task.py "只回复四个字：部署正常" --timeout=150 2>&1 | tail -5)
-if echo "$task_out" | grep -q '\[done\]'; then
-  ok "任务闭环（提交→模型→返回）" "$(echo "$task_out" | grep '\[done\]' | head -1)"
+if [ "${SM_HC_QUICK:-0}" = "1" ]; then
+  skip "任务闭环（提交→模型→返回）" "快速巡检模式跳过（省时省钱）"
 else
-  bad "任务闭环（提交→模型→返回）" "$(echo "$task_out" | tail -1 | head -c 120)"
+  task_out=$(python3 /srv/serverManager/agent/sm_task.py "只回复四个字：部署正常" --timeout=150 2>&1 | tail -5)
+  if echo "$task_out" | grep -q '\[done\]'; then
+    ok "任务闭环（提交→模型→返回）" "$(echo "$task_out" | grep '\[done\]' | head -1)"
+  else
+    bad "任务闭环（提交→模型→返回）" "$(echo "$task_out" | tail -1 | head -c 120)"
+  fi
 fi
 
 echo
 echo "[6] 审计与仓库"
 audit_n=$(ls /srv/agentbox/audit/*.jsonl 2>/dev/null | wc -l)
 chk "审计日志存在（任务数 >= 1）" "[ $audit_n -ge 1 ]" "现有 $audit_n 个任务审计"
-chk "git 仓库分支为 main" "git -C /srv/serverManager rev-parse --abbrev-ref HEAD | grep -qx main"
+chk "git 仓库分支为 main" "git -c safe.directory=/srv/serverManager -C /srv/serverManager rev-parse --abbrev-ref HEAD | grep -qx main"
 git_dirty=$(git -C /srv/serverManager status --porcelain 2>/dev/null)
 if [ -z "$git_dirty" ]; then ok "git 工作区干净（可选）"; else skip "git 工作区干净（可选）" "有未提交改动"; fi
 
