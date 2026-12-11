@@ -1,0 +1,69 @@
+# -*- coding: utf-8 -*-
+"""send_mail：给用户发邮件（可带附件），收件人限制在邮件白名单。"""
+import os
+import smtplib
+import ssl
+from email.message import EmailMessage
+from pathlib import Path
+
+MAIL_ENV = os.environ.get("SM_MAIL_ENV", "/etc/serverManager/mail.env")
+MAX_ATTACH = 20 * 1024 * 1024
+
+
+def _env():
+    d = {}
+    try:
+        for line in open(MAIL_ENV, encoding="utf-8"):
+            line = line.strip()
+            if line and "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                d[k.strip()] = v.strip()
+    except Exception:
+        pass
+    return d
+
+
+def tool_send_mail(to: str = None, subject: str = "", body: str = "",
+                   attachments: list = None):
+    """发送邮件；attachments 为本地文件路径列表（总大小 <=20MB）。"""
+    env = _env()
+    addr = env.get("SM_MAIL_ADDR", "")
+    auth = env.get("SM_MAIL_AUTHCODE", "")
+    host = env.get("SM_MAIL_SMTP_HOST", "smtp.qq.com")
+    port = int(env.get("SM_MAIL_SMTP_PORT", "465") or 465)
+    if not addr or not auth:
+        return {"error": "邮件未配置（/etc/serverManager/mail.env）"}
+    allowed = {a.strip().lower() for a in env.get("SM_MAIL_ALLOWED", addr).split(",") if a.strip()}
+    to = (to or addr).strip().lower()
+    if to not in allowed:
+        return {"error": f"收件人不在邮件白名单：{to}"}
+
+    msg = EmailMessage()
+    msg["From"] = addr
+    msg["To"] = to
+    msg["Subject"] = (subject or "serverManager 通知")[:200]
+    msg.set_content(body or "（无正文）")
+
+    names, total = [], 0
+    for p in (attachments or []):
+        fp = Path(str(p))
+        if not fp.is_file():
+            return {"error": f"附件不存在：{p}"}
+        size = fp.stat().st_size
+        total += size
+        if total > MAX_ATTACH:
+            return {"error": f"附件总大小超过 {MAX_ATTACH // 1024 // 1024}MB"}
+        data = fp.read_bytes()
+        msg.add_attachment(data, maintype="application", subtype="octet-stream",
+                           filename=fp.name)
+        names.append(fp.name)
+
+    try:
+        with smtplib.SMTP_SSL(host, port, timeout=60,
+                              context=ssl.create_default_context()) as s:
+            s.login(addr, auth)
+            s.send_message(msg)
+    except Exception as e:
+        return {"error": f"发送失败：{e}"}
+    return {"ok": True, "to": to, "subject": msg["Subject"],
+            "attachments": names, "size": total}

@@ -13,6 +13,7 @@ from .todo_tool import tool_todo_write
 from .admin_tool import tool_admin
 from .probe_tool import tool_probe
 from .disk_report import tool_disk_report
+from .mail_tool import tool_send_mail
 from core.delegate import tool_delegate
 
 def _tool(name, desc, props, required=None):
@@ -101,3 +102,14 @@ PARALLEL_SAFE = {"read", "list_dir", "glob", "grep", "http_fetch", "recall", "sk
                  "delegate", "probe"}
 
 # 当前任务状态（供 todo_write / delegate 使用；单进程串行处理任务）
+
+TOOLS.append(_tool(
+    "send_mail",
+    "给用户发邮件（可带附件）。收件人限制在邮件白名单（默认只有用户自己）。",
+    {"to": {"type": "string", "description": "收件人，默认用户自己"},
+     "subject": {"type": "string"},
+     "body": {"type": "string"},
+     "attachments": {"type": "array", "items": {"type": "string"},
+                     "description": "本地文件路径列表，总大小<=20MB"}},
+    ["subject"]))
+DISPATCH["send_mail"] = tool_send_mail

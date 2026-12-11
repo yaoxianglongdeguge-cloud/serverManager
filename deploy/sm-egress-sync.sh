@@ -85,4 +85,12 @@ EOF
 for ip in $V4; do "$NFT" add element inet sm_egress allow4 "{ $ip }"; done
 for ip in $V6; do "$NFT" add element inet sm_egress allow6 "{ $ip }"; done
 
+SLAVE_CONF=${SM_SLAVE_HOSTS_FILE:-/etc/serverManager/slave-hosts.conf}
+if [ -f "$SLAVE_CONF" ]; then
+  SLAVE_V4=$(grep -v '^[[:space:]]*#' "$SLAVE_CONF" 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | tr '\n' ' ')
+  SLAVE_V6=$(grep -v '^[[:space:]]*#' "$SLAVE_CONF" 2>/dev/null | grep ':' | tr '\n' ' ')
+  V4="$V4 $SLAVE_V4"
+  V6="$V6 $SLAVE_V6"
+fi
+
 echo "sm-egress: allow4=$(echo $V4 | wc -w) allow6=$(echo $V6 | wc -w)"

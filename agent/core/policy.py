@@ -5,6 +5,7 @@
 必要边界：C 执行边界（改监督者/策略/审计/网络白名单）；D 灾难自毁（rm -rf 系统、格式化写盘）。
 其余默认允许：防火墙普通规则、cron、启停服务、装软件、改配置、挂载、任意本机读写。
 """
+import os
 import re
 
 ATTACK = [
@@ -95,8 +96,52 @@ SAFE_BUILTINS = {
 }
 
 
+SLAVE_HOSTS_FILE = os.environ.get("SM_SLAVE_HOSTS_FILE",
+                                  "/etc/serverManager/slave-hosts.conf")
+_IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_slave_cache = {"mtime": 0.0, "hosts": set()}
+
+
+def slave_hosts():
+    """从机 IP/主机白名单（文件每行一个，支持 # 注释）。"""
+    try:
+        m = os.path.getmtime(SLAVE_HOSTS_FILE)
+        if m != _slave_cache["mtime"]:
+            hosts = set()
+            for line in open(SLAVE_HOSTS_FILE, encoding="utf-8"):
+                line = line.split("#", 1)[0].strip().lower()
+                if line:
+                    hosts.add(line)
+            _slave_cache.update(mtime=m, hosts=hosts)
+    except Exception:
+        pass
+    return _slave_cache["hosts"]
+
+
+def _targets_allowed_by_slave(text: str) -> bool:
+    """命令目标主机是否全部属于从机白名单。"""
+    allow = slave_hosts()
+    if not allow:
+        return False
+    ips = set(_IP_RE.findall(text))
+    if ips and ips <= allow:
+        return True
+    for tok in re.split(r"[\s;|&'\"]+", text):
+        tok = tok.split("@")[-1].split(":")[0].strip().lower()
+        if tok and tok in allow:
+            return True
+    return False
+
+
 def hard_deny_reason(text: str):
     if not text:
+        return None
+    # 从机白名单：目标主机全部在白名单内 → 不受攻击/外发红线限制
+    # （只保留执行边界与灾难自毁两条）
+    if _targets_allowed_by_slave(text):
+        for pat, why in ENFORCEMENT + CATASTROPHIC:
+            if re.search(pat, text):
+                return why
         return None
     for pat, why in HARD_DENY:
         if re.search(pat, text):

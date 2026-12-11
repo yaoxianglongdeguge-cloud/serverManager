@@ -200,6 +200,13 @@ chk "监督者红线含攻击/外发" 'grep -q "HARD_DENY" /srv/serverManager/ag
 chk "出口代理白名单仍启用" 'grep -q "ALLOW_ANY_HOSTS" /etc/serverManager/proxy.env'
 
 echo
+echo "[20] 从机白名单与邮件通道"
+chk "从机白名单配置存在" 'test -f /etc/serverManager/slave-hosts.conf'
+chk "出口白名单支持从机 IP" 'grep -q "slave-hosts" /srv/serverManager/deploy/sm-egress-sync.sh'
+chk "send_mail 工具已注册" 'grep -q "send_mail" /srv/serverManager/agent/core/tools/__init__.py'
+chk "邮件配置存在" 'test -f /etc/serverManager/mail.env'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)
