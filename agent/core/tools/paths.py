@@ -11,14 +11,13 @@ def read_path(p: str) -> Path:
 
 
 def safe_path(p: str) -> Path:
-    root = WORK.resolve()
+    """写类工具路径：默认允许任意路径（安全模型=黑名单）。
+
+    标准模式下系统目录只读由沙箱保证（写会返回权限错误）；
+    完整模式由监督者按红线拦截（如监督者/审计/策略文件）。
+    """
     candidate = Path(p)
-    pp = (root / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
-    if SM_MODE == "full":
-        return pp
-    if pp != root and root not in pp.parents:
-        raise PermissionError(f"路径越界：只允许 {root} 之下")
-    return pp
+    return (WORK / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
 
 
 def truncate_output(text: str, limit: int = MAX_OUTPUT) -> str:

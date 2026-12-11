@@ -132,3 +132,10 @@ inbox/<id>.json → butler.main() → run_task()
   butler 在 `record_task` 之后调用（失败不影响任务，outbox 先写、事实随后 1~2s 落库）。
 - `core/loop.py`：`probe` 任务内缓存（`PROBE_CACHE_SEC`，默认 30s；`detail=true` 不缓存），
   审计记录 `probe_cache_hit`。
+
+## 安全模型（2026-12-11）：网络白名单 + 其余黑名单
+
+- 网络：白名单不变（nft/出口代理/监督者网络写规则）。
+- 非网络：默认允许，只禁止 6 类红线（提权/网络边界/绕过监督/持久化/灾难磁盘与关键数据/电源内核挂载）。
+- `core/policy.py` 的 `HARD_DENY` 与 `supervisor.py` 的红线列表需同步维护；
+  `loop.py` 的监督者不可用兜底也复用 `hard_deny_reason`（fail-closed 只针对红线）。

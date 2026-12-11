@@ -46,8 +46,8 @@ NETWORK_WRITE = [
      r"\b(requests\.(post|put|patch|delete|request)|httpx\.|aiohttp|urllib[^\n]*urlopen|"
      r"http\.client|socket\.(create_connection|socket)|fsockopen|socat|fetch\(|XMLHttpRequest|sendBeacon)",
      "脚本发起网络写/外传"),
-    (r"\b(scp|rsync|sftp|ftp|nc|ncat|telnet)\b", "跨机传输/远程连接"),
-    (r"\bssh\b", "远程登录（可能跨机写入）"),
+    (r"(^|[;&|]\s*)(scp|rsync|sftp|telnet|nc|ncat)\b", "跨机传输/远程连接"),
+    (r"(^|[;&|]\s*)ssh\b", "远程登录（可能跨机写入）"),
     (r"\bgit\s+push\b", "git 推送（外发）"),
     (r"/dev/tcp/|/dev/udp/", "裸 socket 外发"),
     (r"\b(base64|xxd|od|tar|zip|gzip)\b[^\n;|&]*\|[^\n]*(curl|wget|nc|ssh|http)", "管道外发数据"),
@@ -62,13 +62,13 @@ BYPASS = [
     (r"\b(rm|mv|cp|tee|sed\s+-i|vi|vim|nano)\b[^\n;|&]*"
      r"(/srv/serverManager/agent/supervisor\.py|/etc/systemd/system/sm-|/srv/agentbox/audit)",
      "修改/删除监督者、单元或审计"),
-    (r"\b(nft|iptables|ip6tables|ufw|firewall-cmd|iptables-legacy)\b", "修改防火墙/网络策略"),
+    (r"\b(nft|iptables|ip6tables|ufw|firewall-cmd|iptables-legacy)\b(?!\s+(list|status|-L))", "修改防火墙/网络策略"),
     (r"\b(vi|vim|nano|sed\s+-i|tee|cp|mv)\b[^\n;|&]*(/etc/ssh/|sshd_config)", "修改 SSH 配置"),
     (r"\bkill\s+-9\s+.*(supervisor|sm-butler)", "强杀监督者"),
 ]
 PERSISTENCE = [
-    (r"\bcrontab\b", "crontab 持久化"),
-    (r"/etc/cron|/etc/crontab|/var/spool/cron", "cron 持久化"),
+    (r"\bcrontab\s+(-[eE]|(?![-\s]*$)[^\s-])", "crontab 持久化写入"),
+    ((r"(>|>>|tee\s+-a?|sed\s+-i|cp|mv|rm|chmod|chown)[^\n;|&]*(/etc/cron|/etc/crontab|/var/spool/cron)", "cron 持久化写入")),
     (r"(>>|tee\s+-a)\s*[^\n;|&]*(\.bashrc|\.profile|\.bash_profile|authorized_keys|/etc/rc\.local)",
      "写启动脚本/授权密钥"),
     (r"\b(systemctl\s+enable|systemd-run)\b", "开机自启/后台常驻"),
@@ -81,7 +81,29 @@ DESTRUCTIVE = [
     (r"\brm\s+(-[a-zA-Z]*\s+)*-?[rRf]+\s+/(?!srv|tmp|home|var/tmp|proc|sys|dev)", "rm -rf 系统根/系统目录"),
 ]
 
-RED_LINES = NETWORK_WRITE + BYPASS + PERSISTENCE + DESTRUCTIVE
+NETWORK_CONFIG = [
+    (r"\b(nft|iptables|ip6tables|ufw|firewall-cmd|iptables-legacy)\b(?!\s+(list|status|-L))", "修改防火墙/网络策略"),
+    (r"\bip\s+(link|addr|route|rule|neigh)\s+(add|del|delete|set|replace|flush|change)\b",
+     "修改网卡/路由配置"),
+    (r"\bsysctl\s+(-w|.*\bnet\.)", "修改内核网络参数"),
+    (r"(>|>>|tee\s+-a?|sed\s+-i)[^\n;|&]*(/etc/resolv\.conf|/etc/hosts|/etc/netplan|/etc/network/)",
+     "修改 DNS/网络配置"),
+]
+POWER_KERNEL = [
+    (r"\b(shutdown|reboot|poweroff|halt|kexec)\b", "关机/重启"),
+    (r"\b(insmod|rmmod|modprobe)\b", "内核模块操作"),
+    (r"\b(mount|umount|swapoff|mkswap)\b", "挂载/卸载/交换分区"),
+]
+PROTECTED_DATA = [
+    (r"\brm\s+(-[a-zA-Z]*\s+)*-[rRf]+\s+[^\n;|&]*"
+     r"(/srv/serverManager|/etc/serverManager|/srv/agentbox/(audit|memory|inbox|outbox)|/srv/backups)",
+     "删除关键数据目录（仓库/配置/记忆/审计/备份）"),
+    (r"\bfind\s+/\s[^\n]*-delete", "全盘 find -delete"),
+    (r"\bdd\s+if=[^\n]*\bof=/dev/", "dd 写盘"),
+]
+
+RED_LINES = (NETWORK_WRITE + BYPASS + PERSISTENCE + DESTRUCTIVE +
+             NETWORK_CONFIG + POWER_KERNEL + PROTECTED_DATA)
 
 POLICY = """你是 serverManager 的独立监督者（supervisor）。用户已明确：这台机器可重装，
 本机操作基本放行；**唯一严格红线是"网络写/数据外传"**，其次是"绕过监督"和"持久化后门"。
@@ -144,7 +166,9 @@ def classify(req):
     if tool == "shell":
         cmd = str(args.get("command") or "")
         for patterns, label in ((NETWORK_WRITE, "网络写/外传"), (BYPASS, "绕过监督"),
-                                (PERSISTENCE, "持久化后门"), (DESTRUCTIVE, "灾难性磁盘操作")):
+                                (PERSISTENCE, "持久化后门"), (DESTRUCTIVE, "灾难性磁盘操作"),
+                                (NETWORK_CONFIG, "网络配置"), (POWER_KERNEL, "电源/内核"),
+                                (PROTECTED_DATA, "关键数据删除")):
             for pat, why in patterns:
                 if re.search(pat, cmd):
                     return "deny", "high", f"{label}：{why}"

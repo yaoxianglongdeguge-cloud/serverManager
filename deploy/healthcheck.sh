@@ -194,6 +194,12 @@ chk "健康巡检 timer 启用" 'systemctl is-enabled --quiet sm-healthcheck-wat
 chk "告警脚本存在" 'test -x /srv/serverManager/deploy/sm-alert.py'
 
 echo
+echo "[19] 安全模型（网络白名单 + 其余黑名单红线）"
+chk "硬红线策略存在" 'grep -q "HARD_DENY" /srv/serverManager/agent/core/policy.py'
+chk "监督者红线含网络配置/电源/关键数据" 'grep -q "PROTECTED_DATA" /srv/serverManager/agent/supervisor.py'
+chk "出口代理白名单仍启用" 'grep -q "ALLOW_ANY_HOSTS" /etc/serverManager/proxy.env'
+
+echo
 echo "[9] API Key 隔离（需要 root）"
 if [ "$(id -u)" -eq 0 ]; then
   bp=$(systemctl show -p MainPID --value sm-butler)

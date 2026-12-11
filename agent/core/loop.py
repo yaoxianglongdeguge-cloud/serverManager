@@ -44,17 +44,14 @@ def supervisor_review(tool, args):
 
 
 def _local_high_risk(tool, args):
-    """监督者不可用时的本地兜底判定。"""
+    """监督者不可用时的本地兜底：只拦绝对红线（默认允许）。"""
     if tool == "admin":
         return True
     if tool in ("write_file", "edit"):
-        p = str(args.get("path") or "")
-        return not (p.startswith("/srv/agentbox") or p.startswith("."))
+        return bool(PROTECTED_WRITE.search(str(args.get("path") or "")))
     if tool == "shell":
         cmd = str(args.get("command") or "")
-        if re.search(r"/etc/serverManager|\\.ssh/|id_ed25519|id_rsa|authorized_keys|\\.env", cmd):
-            return True
-        return command_mutates(cmd)
+        return bool(hard_deny_reason(cmd))
     if tool == "http_fetch":
         return str(args.get("method") or "GET").upper() not in ("GET", "HEAD", "OPTIONS")
     return False
