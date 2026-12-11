@@ -1,0 +1,13 @@
+[Unit]
+Description=serverManager privileged mail sender (unix socket, reads mail.env)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/opt/sm-venv/bin/python /srv/serverManager/agent/maild.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
