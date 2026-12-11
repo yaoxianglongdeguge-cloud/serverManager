@@ -497,6 +497,30 @@ def post_message(cid: str, payload: dict, background: BackgroundTasks,
     return {"task_id": task_id, "conversation_id": cid}
 
 
+# ---------------- 思考/过程历史回放 ----------------
+@app.get("/api/tasks/{task_id}/history")
+def task_history(task_id: str, _=Depends(auth), s: Session = Depends(db)):
+    """返回任务已落盘的思考/工具/计划事件（供离开页面后回看）。"""
+    p = AUDIT / f"{task_id}.jsonl"
+    events = []
+    if p.exists():
+        try:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-1200:]
+        except Exception:
+            lines = []
+        for line in lines:
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            ev = translate_audit(rec)
+            if ev and ev.get("type") not in ("delta", "done"):
+                events.append(ev)
+    task = s.get(Task, task_id)
+    return {"task_id": task_id, "status": task.status if task else None,
+            "events": events[-300:]}
+
+
 # ---------------- 取消任务 ----------------
 @app.post("/api/tasks/{task_id}/cancel")
 def cancel_task(task_id: str, _=Depends(auth)):

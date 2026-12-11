@@ -280,6 +280,8 @@ let currentConv = null;
 let streaming = false;
 let currentTaskId = null;
 let pollTimer = null;
+let thinkTimer = null;
+let thinkingTaskId = null;
 let gotDone = false;
 let lastMsgSig = '';
 let syncTicks = 0;
@@ -517,6 +519,8 @@ async function openConversation(id) {
   lastMsgSig = msgSignature(msgs);
   renderMessages(msgs);
   loadConversations();
+  const lastTask = [...msgs].reverse().find(m => m.role === 'user' && m.task_id);
+  if (lastTask) startThinkingPoll(lastTask.task_id);
   const lastUser = [...msgs].reverse().find(m => m.role === 'user' && m.task_id);
   if (lastUser && !msgs.some(m => m.role === 'assistant' && m.task_id === lastUser.task_id)) {
     thinkingLine('▶ 任务执行中，等待结果（服务端会兜底落库）…');
@@ -561,6 +565,7 @@ function renderMessages(msgs) {
   $('#thinking').classList.remove('open');
   thBody().innerHTML = '';
   thCount();
+  if (thinkingTaskId) refreshThinking(thinkingTaskId);
 }
 async function streamTask(taskId) {
   const resp = await fetch('/api/tasks/' + taskId + '/events', {
@@ -646,6 +651,7 @@ function handleEvent(ev) {
     thinkingLine('▶ ' + ev.text);
   } else if (ev.type === 'done') {
     gotDone = true;
+    if (thinkTimer) { clearInterval(thinkTimer); thinkTimer = null; }
     if (streamEl) { streamEl.remove(); streamEl = null; streamBuf = ''; }
     const content = ev.status === 'done' ? (ev.result || '(空)')
       : ('任务失败：' + (ev.error || ev.result || ev.status));
@@ -715,6 +721,51 @@ document.addEventListener('visibilitychange', async () => {
   } catch (e) { /* 网络尚未就绪，静默忽略，下次可见再同步 */ }
 });
 
+function clearThinking() {
+  thBody().innerHTML = '';
+  thCount();
+}
+function replayEvent(ev) {
+  if (ev.type === 'thinking') {
+    thinkingLine('🤔 ' + (ev.text || ('调用工具：' + (ev.tools || []).join(', '))));
+  } else if (ev.type === 'tool') {
+    toolLine(ev);
+  } else if (ev.type === 'supervisor') {
+    const ok = ev.decision === 'allow';
+    thinkingLine((ok ? '🛡 监督通过' : '🛡 监督拒绝') + ' · ' + (ev.tool || '') +
+                 (ev.reason ? ' · ' + ev.reason : ''), ok ? 'ok' : 'err');
+  } else if (ev.type === 'plan') {
+    renderPlan(ev.todos);
+  } else if (ev.type === 'status') {
+    thinkingLine('▶ ' + ev.text);
+  }
+}
+async function refreshThinking(taskId) {
+  try {
+    const d = await api('/api/tasks/' + taskId + '/history');
+    thinkingTaskId = taskId;
+    clearThinking();
+    $('#thinking').style.display = 'block';
+    (d.events || []).forEach(replayEvent);
+    const st = d.status || '';
+    if (st && st !== 'queued' && st !== 'running' && thinkTimer) {
+      clearInterval(thinkTimer); thinkTimer = null;
+    }
+    return st;
+  } catch (e) { return null; }
+}
+function startThinkingPoll(taskId) {
+  if (!taskId) return;
+  if (thinkTimer) clearInterval(thinkTimer);
+  refreshThinking(taskId);
+  thinkTimer = setInterval(async () => {
+    const st = await refreshThinking(taskId);
+    if (st && st !== 'queued' && st !== 'running' && thinkTimer) {
+      clearInterval(thinkTimer); thinkTimer = null;
+    }
+  }, 2500);
+}
+
 async function send() {
   const text = $('#input').value.trim();
   if (!text || streaming || !currentConv) return;
@@ -730,6 +781,7 @@ async function send() {
       {method: 'POST', body: JSON.stringify({text, mode, reasoning})});
     currentTaskId = r.task_id;
     gotDone = false;
+    startThinkingPoll(r.task_id);
     $('#btnCancel').style.display = 'inline-block';
     try {
       await streamTask(r.task_id);
