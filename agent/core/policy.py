@@ -15,7 +15,7 @@ HARD_DENY = [
     # 1. 提权
     (r"(^|[;&|]\s*)(sudo|su|doas|pkexec|setpriv|runuser)\b", "提权命令"),
     # 2. 网络边界：防火墙 / 路由 / DNS / 内核网络参数
-    (r"\b(nft|iptables|ip6tables|ufw|firewall-cmd|iptables-legacy|ebtables)\b(?!\s+(list|status|-L))",
+    (r"(^|[;&|]\s*)(?:\S*/)?(nft|iptables|ip6tables|ufw|firewall-cmd|iptables-legacy|ebtables)\b(?!\s+(list|status|-L))",
      "修改系统防火墙/网络策略"),
     (r"\bip\s+(link|addr|route|rule|neigh)\s+(add|del|delete|set|replace|flush|change)\b",
      "修改网卡/路由配置"),
@@ -31,7 +31,7 @@ HARD_DENY = [
     (r"\b(vi|vim|nano|sed\s+-i|tee|cp|mv)\b[^\n;|&]*(/etc/ssh/|sshd_config)", "修改 SSH 配置"),
     (r"\bkill\s+-9\s+.*(supervisor|sm-butler)", "强杀监督者/管家"),
     # 4. 持久化后门
-    (r"\bcrontab\s+(-[eE]|(?![-\s]*$)[^\s-])", "crontab 持久化写入"),
+    (r"(^|[;&|]\s*)crontab\s+(-[eE]|(?![-\s]*$)[^\s-])", "crontab 持久化写入"),
     ((r"(>|>>|tee\s+-a?|sed\s+-i|cp|mv|rm|chmod|chown)[^\n;|&]*(/etc/cron|/etc/crontab|/var/spool/cron)", "cron 持久化写入")),
     (r"(>>|tee\s+-a)\s*[^\n;|&]*(\.bashrc|\.profile|\.bash_profile|authorized_keys|/etc/rc\.local|"
      r"/etc/profile\.d/)", "写启动脚本/授权密钥"),
@@ -39,18 +39,18 @@ HARD_DENY = [
     (r"@reboot", "开机自启"),
     (r"\b(useradd|usermod|adduser|passwd|chpasswd)\b", "账户变更"),
     # 5. 灾难性磁盘/数据
-    (r"\b(mkfs|mkswap|fdisk|parted|sgdisk|wipefs|shred|blkdiscard)\b", "磁盘/分区操作"),
+    (r"(^|[;&|]\s*)(?:sudo\s+)?(mkfs|mkswap|fdisk|parted|sgdisk|wipefs|shred|blkdiscard)\b", "磁盘/分区操作"),
     (r"\bdd\s+if=[^\n]*\bof=/dev/", "dd 写盘"),
-    (r"\brm\s+(-[a-zA-Z]*\s+)*-[rRf]+\s+/(?!srv/agentbox|tmp|var/tmp|dev/shm)",
+    (r"(^|[;&|]\s*)rm\s+(-[a-zA-Z]*\s+)*-[rRf]+\s+/(?!srv/agentbox|tmp|var/tmp|dev/shm)",
      "rm -rf 系统根/系统目录"),
-    (r"\brm\s+(-[a-zA-Z]*\s+)*-[rRf]+\s+[^\n;|&]*"
+    (r"(^|[;&|]\s*)rm\s+(-[a-zA-Z]*\s+)*-[rRf]+\s+[^\n;|&]*"
      r"(/srv/serverManager|/etc/serverManager|/srv/agentbox/(audit|memory|inbox|outbox)|/srv/backups)",
      "删除关键数据目录（仓库/配置/记忆/审计/备份）"),
     (r"\bfind\s+/\s[^\n]*-delete", "全盘 find -delete"),
     # 6. 系统电源/内核/挂载
-    (r"\b(shutdown|reboot|poweroff|halt|kexec)\b", "关机/重启/内核启动"),
-    (r"\b(insmod|rmmod|modprobe)\b", "内核模块操作"),
-    (r"\b(mount|umount|swapoff)\b", "挂载/卸载文件系统"),
+    (r"(^|[;&|]\s*)(?:sudo\s+)?(shutdown|reboot|poweroff|halt|kexec)\b", "关机/重启/内核启动"),
+    (r"(^|[;&|]\s*)(?:sudo\s+)?(insmod|rmmod|modprobe)\b", "内核模块操作"),
+    (r"(^|[;&|]\s*)(?:sudo\s+)?(mount|umount|swapoff)\b", "挂载/卸载文件系统"),
 ]
 
 # 写保护路径：write_file/edit 禁止（完整模式也禁止）

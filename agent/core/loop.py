@@ -143,7 +143,7 @@ def execute_loop(task, audit: Audit, tools, max_steps, model, system_extra="",
     usage = Usage()
     todos = list(audit.todos or [])
     mutated = False
-    nudged = {"verify": False, "todo": False}
+    nudged = {"verify": False, "todo": False, "deny": False}
     started = time.time()
     last_content = ""
 
@@ -249,6 +249,20 @@ def execute_loop(task, audit: Audit, tools, max_steps, model, system_extra="",
                       result=result)
             messages.append({"role": "tool", "tool_call_id": c["id"],
                              "content": json.dumps(result, ensure_ascii=False)})
+
+        denied_now = any(
+            isinstance(r, dict) and ("监督者拒绝" in str(r.get("error") or "")
+                                     or "安全红线" in str(r.get("error") or ""))
+            for r in results)
+        _CURRENT["deny_streak"] = (int(_CURRENT.get("deny_streak") or 0) + 1) if denied_now else 0
+        if _CURRENT["deny_streak"] >= 2 and not nudged.get("deny"):
+            nudged["deny"] = True
+            messages.append({"role": "user", "content": (
+                "【停止尝试】连续操作被安全策略拒绝。不要换命令绕过、也不要反复重试；"
+                "请基于已有信息直接回答，说明被拒绝原因，并给出替代方案"
+                "（或请用户本人在主机上执行）。")})
+            audit.log("deny_nudge", step=step, streak=_CURRENT["deny_streak"])
+            continue
 
     # 步数用尽：强制收尾（基于已有信息给最终答案，不再调用工具）
     audit.log("max_steps_reached", steps=max_steps)
