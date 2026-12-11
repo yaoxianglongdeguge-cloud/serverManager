@@ -203,6 +203,12 @@
   #sideFoot #btnNew { background:var(--accent); color:#fff; }
   #sideFoot #btnLogout { background:#ffffff; }
 
+  /* ---------- 审批卡片 ---------- */
+  #approvals { flex:0 0 auto; display:flex; flex-direction:column; gap:6px; padding:6px 10px; background:#fffbeb; border-bottom:1px solid #fde68a; }
+  .approvalCard { font-size:12px; color:#92400e; }
+  .approvalCard .ac-t { font-weight:600; margin-bottom:2px; }
+  .approvalCard .ac-c { margin:0 0 4px; padding:4px 6px; background:#fff; border:1px solid #fde68a; border-radius:6px; font-size:11px; white-space:pre-wrap; overflow-wrap:anywhere; }
+
   /* ---------- 空状态 ---------- */
   #empty { margin:auto; padding:var(--s4); text-align:center; color:var(--dim); }
   #empty .hi { font-size:14px; color:var(--text); margin-bottom:var(--s1); }
@@ -255,6 +261,7 @@
       <button class="chipbtn" id="btnMode" title="权限模式：标准 / 完全">权限：标准</button>
     </div>
     <div id="plan"></div>
+    <div id="approvals"></div>
     <div id="messages"></div>
     <div id="thinking">
       <button class="th-head" id="thHead" type="button">
@@ -282,6 +289,7 @@ let currentTaskId = null;
 let pollTimer = null;
 let thinkTimer = null;
 let thinkingTaskId = null;
+let approvalIds = '';
 let gotDone = false;
 let lastMsgSig = '';
 let syncTicks = 0;
@@ -765,6 +773,35 @@ function startThinkingPoll(taskId) {
     }
   }, 2500);
 }
+
+async function pollApprovals() {
+  try {
+    const list = await api('/api/approvals');
+    const box = $('#approvals');
+    const sig = JSON.stringify(list.map(a => a.id));
+    if (sig !== approvalIds) {
+      approvalIds = sig; box.innerHTML = '';
+      for (const a of list) {
+        const d = document.createElement('div');
+        d.className = 'approvalCard';
+        const cmd = (a.payload && (a.payload.command || a.payload.path)) || '';
+        d.innerHTML = '<div class="ac-t">⚠ 需要你审批：' + esc(a.reason || a.kind) + '</div>' +
+                      '<pre class="ac-c">' + esc(String(cmd).slice(0, 500)) + '</pre>';
+        const ok = document.createElement('button'); ok.textContent = '允许';
+        const no = document.createElement('button'); no.textContent = '拒绝'; no.className = 'ghost';
+        ok.onclick = () => decideApproval(a.id, 'allow');
+        no.onclick = () => decideApproval(a.id, 'deny');
+        d.appendChild(ok); d.appendChild(no);
+        box.appendChild(d);
+      }
+    }
+  } catch (e) {}
+}
+async function decideApproval(id, decision) {
+  try { await api('/api/approvals/' + id + '/decision', {method: 'POST', body: JSON.stringify({decision})});
+        approvalIds = ''; pollApprovals(); } catch (e) {}
+}
+setInterval(pollApprovals, 3000);
 
 async function send() {
   const text = $('#input').value.trim();

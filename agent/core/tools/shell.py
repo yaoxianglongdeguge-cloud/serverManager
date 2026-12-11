@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """shell 工具。"""
+import re
 import subprocess
 
 from core import redact
@@ -7,6 +8,7 @@ from core.config import *  # noqa: F401,F403
 from core.policy import blocked_reason, command_mutates
 from .paths import truncate_output
 from core import approvals
+from core.state import _CURRENT
 
 def tool_shell(command: str, cwd: str = None, timeout: int = None):
     if SM_MODE != "full":

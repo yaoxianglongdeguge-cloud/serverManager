@@ -497,6 +497,41 @@ def post_message(cid: str, payload: dict, background: BackgroundTasks,
     return {"task_id": task_id, "conversation_id": cid}
 
 
+# ---------------- 人工审批 ----------------
+APPROVALS = Path(env("SM_APPROVALS_DIR", "/srv/agentbox/approvals"))
+
+
+@app.get("/api/approvals")
+def list_approvals(_=Depends(auth)):
+    items = []
+    if APPROVALS.is_dir():
+        for p in sorted(APPROVALS.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True)[:20]:
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if d.get("status") != "pending":
+                continue
+            if (APPROVALS / f"{p.stem}.dec").exists():
+                continue
+            items.append({"id": p.stem, "kitchen": d.get("kind"), "kind": d.get("kind"),
+                          "task_id": d.get("task_id"), "reason": d.get("reason"),
+                          "payload": d.get("payload")})
+    return items
+
+
+@app.post("/api/approvals/{aid}/decision")
+def decide_approval(aid: str, payload: dict, _=Depends(auth)):
+    p = APPROVALS / f"{aid}.json"
+    if not p.exists():
+        raise HTTPException(404, "approval not found")
+    dec = payload.get("decision")
+    d = {"decision": "allow" if dec == "allow" else "deny",
+         "reason": str(payload.get("reason") or ""), "ts": now()}
+    (APPROVALS / f"{aid}.dec").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "id": aid, "decision": d["decision"]}
+
+
 # ---------------- 思考/过程历史回放 ----------------
 @app.get("/api/tasks/{task_id}/history")
 def task_history(task_id: str, _=Depends(auth), s: Session = Depends(db)):
