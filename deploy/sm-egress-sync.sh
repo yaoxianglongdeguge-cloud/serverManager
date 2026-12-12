@@ -60,23 +60,9 @@ PY
 V4=$(grep '^#V4 ' /tmp/sm-egress-sets.txt | sed 's/^#V4 //')
 V6=$(grep '^#V6 ' /tmp/sm-egress-sets.txt | sed 's/^#V6 //')
 
-# 2) 解析从机白名单（必须在填充元素之前加入）
-SLAVE_CONF=${SM_SLAVE_HOSTS_FILE:-/etc/serverManager/slave-hosts.conf}
-if [ -f "$SLAVE_CONF" ]; then
-  SLAVE_V4=$(grep -v '^[[:space:]]*#' "$SLAVE_CONF" 2>/dev/null | grep -E '^[0-9./]+$' | tr '\n' ' ')
-  SLAVE_V6=$(grep -v '^[[:space:]]*#' "$SLAVE_CONF" 2>/dev/null | grep -E '^[0-9a-fA-F:./]+$' | tr '\n' ' ')
-  V4="$V4 $SLAVE_V4"
-  V6="$V6 $SLAVE_V6"
-fi
-
-# 3) 原子重建：整份规则写入一个 nft 事务文件，一次性 apply。
-#    netlink 批量提交是原子的：观察者只会看到旧规则或新规则，不会出现"表不存在"的窗口。
-RULES=/tmp/sm-egress-rules.nft
-{
-  if "$NFT" list tables 2>/dev/null | grep -q 'table inet sm_egress'; then
-    echo "delete table inet sm_egress"
-  fi
-  cat <<'NFTRULES'
+# 2) 重建表（保证 cgroup ID 对应当前服务实例）
+"$NFT" delete table inet sm_egress 2>/dev/null || true
+"$NFT" -f - <<'EOF'
 table inet sm_egress {
     set allow4 { type ipv4_addr; flags interval; }
     set allow6 { type ipv6_addr; flags interval; }
@@ -93,14 +79,19 @@ table inet sm_egress {
         socket cgroupv2 level 2 "system.slice/sm-butler-full.service" counter drop
     }
 }
-NFTRULES
-  if [ -n "$V4" ]; then echo "add element inet sm_egress allow4 { $(echo $V4 | tr ' ' ',') }"; fi
-  if [ -n "$V6" ]; then echo "add element inet sm_egress allow6 { $(echo $V6 | tr ' ' ',') }"; fi
-} > "$RULES"
-if ! "$NFT" -f "$RULES"; then
-  echo "sm-egress: nft 原子应用失败（旧规则保持生效）" >&2
-  rm -f "$RULES"
-  exit 1
+EOF
+
+SLAVE_CONF=${SM_SLAVE_HOSTS_FILE:-/etc/serverManager/slave-hosts.conf}
+if [ -f "$SLAVE_CONF" ]; then
+  SLAVE_V4=$(grep -v '^[[:space:]]*#' "$SLAVE_CONF" 2>/dev/null | grep -E '^[0-9./]+$' | tr '\n' ' ')
+  SLAVE_V6=$(grep -v '^[[:space:]]*#' "$SLAVE_CONF" 2>/dev/null | grep ':' | tr '\n' ' ')
+  V4="$V4 $SLAVE_V4"
+  V6="$V6 $SLAVE_V6"
 fi
-rm -f "$RULES"
+
+
+# 3) 填充白名单地址
+for ip in $V4; do "$NFT" add element inet sm_egress allow4 "{ $ip }"; done
+for ip in $V6; do "$NFT" add element inet sm_egress allow6 "{ $ip }"; done
+
 echo "sm-egress: allow4=$(echo $V4 | wc -w) allow6=$(echo $V6 | wc -w)"
