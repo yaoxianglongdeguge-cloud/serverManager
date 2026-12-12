@@ -8,6 +8,13 @@ ok()   { printf "  \033[32m✅\033[0m %-46s %s\n" "$1" "${2:-}"; PASS=$((PASS+1)
 bad()  { printf "  \033[31m❌\033[0m %-46s %s\n" "$1" "${2:-}"; FAIL=$((FAIL+1)); }
 skip() { printf "  \033[33m➖\033[0m %-46s %s\n" "$1" "${2:-}"; SKIP=$((SKIP+1)); }
 chk()  { local name="$1" cond="$2" detail="${3:-}"; if eval "$cond" >/dev/null 2>&1; then ok "$name" "$detail"; else bad "$name" "$detail"; fi; }
+# 重试版（用于 nft 表重建瞬间等瞬时窗口：最多 3 次，每次间隔 2 秒）
+chk_retry() { local name="$1" cond="$2" detail="${3:-}" i=1
+  while [ "$i" -le 3 ]; do
+    if eval "$cond" >/dev/null 2>&1; then ok "$name" "$detail"; return; fi
+    sleep 2; i=$((i+1))
+  done
+  bad "$name" "$detail"; }
 
 echo "=== serverManager P1 部署自检（$(date '+%F %T')，$(hostname)，用户 $(whoami)）==="
 
@@ -27,7 +34,7 @@ echo
 echo "[3] 管家沙箱"
 sandbox=$(systemctl show sm-butler -p ProtectSystem -p ProtectHome -p CapabilityBoundingSet --no-pager)
 # 网络：IPAddress* 过滤已由 nftables 白名单（inet sm_egress，按 cgroup 匹配）接管
-chk "网络由 nftables 白名单限制" ' /usr/sbin/nft list table inet sm_egress >/dev/null 2>&1 && /usr/sbin/nft list chain inet sm_egress out | grep -q "sm-butler.service"'
+chk_retry "网络由 nftables 白名单限制" ' /usr/sbin/nft list table inet sm_egress >/dev/null 2>&1 && /usr/sbin/nft list chain inet sm_egress out | grep -q "sm-butler.service"'
 chk "管家无 capabilities"            "echo \"\$sandbox\" | grep -q 'CapabilityBoundingSet='"
 chk "ProtectSystem=strict"            "echo \"\$sandbox\" | grep -q 'ProtectSystem=strict'"
 chk "ProtectHome=yes"                 "echo \"\$sandbox\" | grep -q 'ProtectHome=yes'"
@@ -138,10 +145,10 @@ chk "admind 审计日志存在" 'test -f /var/log/sm-admind.jsonl'
 
 echo
 echo "[11] 网络读白名单"
-chk "nft 表 sm_egress 存在" '/usr/sbin/nft list table inet sm_egress >/dev/null 2>&1'
+chk_retry "nft 表 sm_egress 存在" '/usr/sbin/nft list table inet sm_egress >/dev/null 2>&1'
 chk "白名单配置文件存在" 'test -f /etc/serverManager/egress-allowlist.conf'
 chk "egress 同步定时器运行中" 'systemctl is-active --quiet sm-egress-sync.timer'
-chk "管家规则引用当前服务实例" '/usr/sbin/nft list chain inet sm_egress out | grep -q "sm-butler.service"'
+chk_retry "管家规则引用当前服务实例" '/usr/sbin/nft list chain inet sm_egress out | grep -q "sm-butler.service"'
 
 echo
 echo "[12] 管家 v2 能力"

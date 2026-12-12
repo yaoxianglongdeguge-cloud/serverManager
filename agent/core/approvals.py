@@ -9,6 +9,31 @@ from pathlib import Path
 BASE = Path(os.environ.get("SM_APPROVALS_DIR", "/srv/agentbox/approvals"))
 DECIDER = os.environ.get("SM_APPROVER_USER", "smweb")
 
+
+def _close(req, status, extra=None):
+    """把请求文件的状态从 pending 收尾为 expired/denied/approved。
+
+    只改 status 字段（保留其余内容），失败静默——收尾失败不能影响主流程。
+    这样 console 的 /api/approvals 不会再把这条件已结束的审批当 pending 展示。
+    """
+    try:
+        d = json.loads(req.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if d.get("status") != "pending":
+        return
+    d["status"] = status
+    d["closed_ts"] = time.time()
+    if extra:
+        d.update(extra)
+    try:
+        tmp = req.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, req)
+    except Exception:
+        pass
+
+
 def request(kind, payload, reason, task_id, timeout=None):
     BASE.mkdir(parents=True, exist_ok=True)
     timeout = timeout or int(os.environ.get("SM_APPROVAL_TIMEOUT", "600"))
@@ -23,8 +48,10 @@ def request(kind, payload, reason, task_id, timeout=None):
             try: d = json.loads(dec.read_text(encoding="utf-8"))
             except Exception: d = {}
             if d.get("decision") == "deny":
+                _close(req, "denied", {"close_reason": d.get("reason") or "用户拒绝"})
                 return {"approved": False, "reason": d.get("reason") or "用户拒绝"}
             if d.get("decision") == "allow":
+                _close(req, "approved")
                 for _ in range(5):
                     if res.exists():
                         try: r = json.loads(res.read_text(encoding="utf-8"))
@@ -34,4 +61,5 @@ def request(kind, payload, reason, task_id, timeout=None):
                     time.sleep(1)
                 return {"approved": True, "result": {"exit_code": 0, "output": "已批准，执行器处理中"}}
         time.sleep(1)
+    _close(req, "expired", {"close_reason": f"用户 {timeout}s 内未审批"})
     return {"approved": False, "reason": f"用户 {timeout}s 内未审批"}

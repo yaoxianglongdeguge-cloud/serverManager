@@ -205,7 +205,9 @@
 
   /* ---------- 审批卡片 ---------- */
   #approvals { flex:0 0 auto; display:flex; flex-direction:column; gap:6px; padding:6px 10px; background:#fffbeb; border-bottom:1px solid #fde68a; }
-  .approvalCard { font-size:12px; color:#92400e; }
+  .approvalCard { font-size:12px; color:#92400e; position:relative; padding-right:22px; }
+  .approvalCard .ac-x { position:absolute; top:0; right:0; width:18px; height:18px; line-height:16px; padding:0; border:1px solid #fde68a; border-radius:50%; background:#fff; color:#b45309; font-size:13px; cursor:pointer; }
+  .approvalCard .ac-x:hover { background:#fef3c7; }
   .approvalCard .ac-t { font-weight:600; margin-bottom:2px; }
   .approvalCard .ac-c { margin:0 0 4px; padding:4px 6px; background:#fff; border:1px solid #fde68a; border-radius:6px; font-size:11px; white-space:pre-wrap; overflow-wrap:anywhere; }
 
@@ -774,24 +776,48 @@ function startThinkingPoll(taskId) {
   }, 2500);
 }
 
+const APPROVAL_IGNORE_KEY = 'sm.approval.ignored';
+function approvalIgnored() {
+  try { return new Set(JSON.parse(localStorage.getItem(APPROVAL_IGNORE_KEY) || '[]')); }
+  catch (e) { return new Set(); }
+}
+function approvalIgnore(id) {
+  const s = approvalIgnored(); s.add(id);
+  try { localStorage.setItem(APPROVAL_IGNORE_KEY, JSON.stringify([...s].slice(-200))); } catch (e) {}
+}
+function approvalUnignoreGone(liveIds) {
+  // 服务端已不存在的审批（已过期/已处理）从忽略列表清掉，避免无限增长
+  const s = approvalIgnored(); const live = new Set(liveIds);
+  const kept = [...s].filter(id => live.has(id));
+  if (kept.length !== s.size) {
+    try { localStorage.setItem(APPROVAL_IGNORE_KEY, JSON.stringify(kept)); } catch (e) {}
+  }
+}
+
 async function pollApprovals() {
   try {
     const list = await api('/api/approvals');
     const box = $('#approvals');
-    const sig = JSON.stringify(list.map(a => a.id));
+    approvalUnignoreGone(list.map(a => a.id));
+    const ignored = approvalIgnored();
+    const shown = list.filter(a => !ignored.has(a.id));
+    const sig = JSON.stringify(shown.map(a => a.id));
     if (sig !== approvalIds) {
       approvalIds = sig; box.innerHTML = '';
-      for (const a of list) {
+      for (const a of shown) {
         const d = document.createElement('div');
         d.className = 'approvalCard';
         const cmd = (a.payload && (a.payload.command || a.payload.path)) || '';
         d.innerHTML = '<div class="ac-t">⚠ 需要你审批：' + esc(a.reason || a.kind) + '</div>' +
                       '<pre class="ac-c">' + esc(String(cmd).slice(0, 500)) + '</pre>';
+        const x = document.createElement('button'); x.className = 'ac-x'; x.textContent = '×';
+        x.title = '关闭（仅本地隐藏，不批准也不拒绝）';
+        x.onclick = () => { approvalIgnore(a.id); approvalIds = ''; pollApprovals(); };
         const ok = document.createElement('button'); ok.textContent = '允许';
         const no = document.createElement('button'); no.textContent = '拒绝'; no.className = 'ghost';
         ok.onclick = () => decideApproval(a.id, 'allow');
         no.onclick = () => decideApproval(a.id, 'deny');
-        d.appendChild(ok); d.appendChild(no);
+        d.appendChild(x); d.appendChild(ok); d.appendChild(no);
         box.appendChild(d);
       }
     }
