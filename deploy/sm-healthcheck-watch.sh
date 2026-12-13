@@ -12,13 +12,28 @@ FAIL=${FAIL:-0}
 
 echo "$(date '+%F %T') FAIL=$FAIL" >> "$LOG"
 
+STATE=/run/sm-hc-fail.state
 if [ "$FAIL" -gt 0 ]; then
   BAD=$(echo "$OUT" | grep '❌' | head -10 | sed 's/\x1b\[[0-9;]*m//g')
-  echo "$BAD" >> "$LOG" 
-  /usr/bin/python3 "$ALERT" --subject "健康检查失败（$FAIL 项）" \
+  echo "$BAD" >> "$LOG"
+  NOW=$(date +%s); PREV=0; PREV_TS=0
+  [ -f "$STATE" ] && read -r PREV PREV_TS < "$STATE" 2>/dev/null || true
+  if [ "${PREV:-0}" -gt 0 ] && [ $((NOW - ${PREV_TS:-0})) -lt 1800 ]; then
+    CONSEC=$((PREV + 1))
+  else
+    CONSEC=1
+  fi
+  echo "$CONSEC $NOW" > "$STATE"
+  if [ "$CONSEC" -lt 2 ]; then
+    echo "$(date '+%F %T') FAIL=$FAIL 连续第 $CONSEC 次，暂不告警（防抖）" >> "$LOG"
+    exit 1
+  fi 
+  /usr/bin/python3 "$ALERT" --subject "健康检查失败（$FAIL 项，连续 $CONSEC 次）" \
     --body "$BAD" --dedupe-key health --dedupe-sec 3600 >/dev/null 2>&1 || true
   exit 1
 fi
+
+rm -f "$STATE"
 
 # 磁盘水位
 USE=$(df -P / | awk 'NR==2{gsub("%","",$5); print $5}')
