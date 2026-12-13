@@ -15,6 +15,20 @@ chk_retry() { local name="$1" cond="$2" detail="${3:-}" i=1
     sleep 2; i=$((i+1))
   done
   bad "$name" "$detail"; }
+# 依赖外网的检查：重试 3 次；若仍是"网络瞬断"类错误 → 记为跳过（不算失败、不发告警）
+chk_ext() { local name="$1" cond="$2" detail="${3:-}" i=1 out=""
+  while [ "$i" -le 3 ]; do
+    if out=$(eval "$cond" 2>&1); then ok "$name" "$detail"; return; fi
+    if echo "$out" | grep -qiE 'name resolution|connection reset|timed out|timeout|upstream error|network is unreachable|temporarily unavailable'; then
+      sleep 2; i=$((i+1)); continue
+    fi
+    break
+  done
+  if echo "$out" | grep -qiE 'name resolution|connection reset|timed out|timeout|upstream error|network is unreachable|temporarily unavailable'; then
+    skip "$name" "外部网络瞬断（已重试 3 次）：$(echo "$out" | tail -1 | head -c 90)"
+  else
+    bad "$name" "$detail"
+  fi; }
 
 echo "=== serverManager P1 部署自检（$(date '+%F %T')，$(hostname)，用户 $(whoami)）==="
 
