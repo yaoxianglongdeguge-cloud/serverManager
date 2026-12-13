@@ -53,3 +53,8 @@ MEMORY_CONTEXT_CHARS = int(os.environ.get("SM_MEMORY_CONTEXT_CHARS", "1800"))
 AUTO_FACTS_ENABLED = os.environ.get("SM_AUTO_FACTS", "1") not in ("0", "false", "no")
 AUTO_FACTS_MODEL = os.environ.get("SM_AUTO_FACTS_MODEL", "deepseek-chat")
 PROBE_CACHE_SEC = int(os.environ.get("SM_PROBE_CACHE_SEC", "30"))
+
+# ---------- 每日花费预算 ----------
+DAILY_BUDGET_SOFT = float(os.environ.get("SM_DAILY_BUDGET_SOFT", "5"))
+DAILY_BUDGET_HARD = float(os.environ.get("SM_DAILY_BUDGET_HARD", "10"))
+ALERT_DIR = BASE / "alert"

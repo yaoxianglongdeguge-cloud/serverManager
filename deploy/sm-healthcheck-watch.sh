@@ -26,3 +26,11 @@ if [ "${USE:-0}" -ge 90 ]; then
   /usr/bin/python3 "$ALERT" --subject "根分区使用率 ${USE}%" \
     --body "$(df -h /)" --dedupe-key disk --dedupe-sec 3600 >/dev/null 2>&1 || true
 fi
+
+# 每日预算软上限提醒（管家写 flag，这里发邮件并标记）
+for f in /srv/agentbox/alert/daily-soft-*.flag; do
+  [ -e "$f" ] || continue
+  MSG=$(cat "$f")
+  /usr/bin/python3 "$ALERT" --subject "每日 API 预算提醒" --body "$MSG" >/dev/null 2>&1 || true
+  mv "$f" "$f.sent"
+done

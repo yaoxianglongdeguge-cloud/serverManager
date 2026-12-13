@@ -93,6 +93,38 @@ def main():
                     continue
                 task = str(job.get("task") or "")
                 reasoning = str(job.get("reasoning") or "standard")
+                # 每日花费预算：软上限降级为 fast，硬上限拒绝执行
+                try:
+                    today = time.strftime("%Y-%m-%d")
+                    spent = 0.0
+                    for of in OUTBOX.glob("*.json"):
+                        try:
+                            od = json.loads(of.read_text(encoding="utf-8"))
+                        except Exception:
+                            continue
+                        if str(od.get("finished_at") or "")[:10] == today:
+                            spent += float(od.get("cost_cny") or 0)
+                    if spent >= DAILY_BUDGET_HARD:
+                        (OUTBOX / f"{task_id}.json").write_text(json.dumps({
+                            "id": task_id, "task": task, "status": "budget",
+                            "error": f"今日已花费 ¥{spent:.2f}，达到硬上限 ¥{DAILY_BUDGET_HARD}，任务未执行",
+                            "steps": 0, "cost_cny": 0, "finished_at": now()},
+                            ensure_ascii=False), encoding="utf-8")
+                        f.rename(PROCESSED / f.name)
+                        print(f"[butler] daily hard budget hit: {spent:.2f}", flush=True)
+                        continue
+                    if spent >= DAILY_BUDGET_SOFT and reasoning != "fast":
+                        reasoning = "fast"
+                        try:
+                            ALERT_DIR.mkdir(parents=True, exist_ok=True)
+                            (ALERT_DIR / f"daily-soft-{today}.flag").write_text(
+                                f"今日已花费 ¥{spent:.2f}，超过软上限 ¥{DAILY_BUDGET_SOFT}，新任务已降级为 fast 模式",
+                                encoding="utf-8")
+                        except Exception:
+                            pass
+                        print(f"[butler] daily soft budget: {spent:.2f} -> fast", flush=True)
+                except Exception as e:
+                    print(f"[butler] daily budget error: {e}", flush=True)
                 audit = Audit(task_id)
                 audit.log("task_start", task=task, reasoning=reasoning)
                 _CURRENT["task_id"] = task_id
