@@ -514,7 +514,9 @@ def list_approvals(_=Depends(auth)):
                 continue
             if (APPROVALS / f"{p.stem}.dec").exists():
                 continue
-            items.append({"id": p.stem, "kitchen": d.get("kind"), "kind": d.get("kind"),
+            if time.time() - float(d.get("ts") or 0) > 900:
+                continue
+            items.append({"id": p.stem, "kind": d.get("kind"),
                           "task_id": d.get("task_id"), "reason": d.get("reason"),
                           "payload": d.get("payload")})
     return items

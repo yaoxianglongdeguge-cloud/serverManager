@@ -62,4 +62,8 @@ def request(kind, payload, reason, task_id, timeout=None):
                 return {"approved": True, "result": {"exit_code": 0, "output": "已批准，执行器处理中"}}
         time.sleep(1)
     _close(req, "expired", {"close_reason": f"用户 {timeout}s 内未审批"})
+    try:
+        req.write_text(json.dumps({**json.loads(req.read_text(encoding="utf-8")), "status": "timeout"}, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
     return {"approved": False, "reason": f"用户 {timeout}s 内未审批"}
