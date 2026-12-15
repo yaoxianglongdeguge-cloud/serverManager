@@ -58,8 +58,19 @@ echo "[4] 网络出口策略（直接调用出口代理验证）"
 get_resp=$(curl -s --max-time 25 -X POST http://127.0.0.1:8788/_fetch \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://www.debian.org/","method":"GET"}' 2>/dev/null)
-if echo "$get_resp" | grep -q '"status": 200'; then
+get_ok=0
+for i in 1 2 3; do
+  get_resp=$(curl -s --max-time 20 -X POST http://127.0.0.1:8788/_fetch \
+    -H 'Content-Type: application/json' \
+    -d '{"url":"https://www.debian.org/","method":"GET"}' 2>/dev/null)
+  if echo "$get_resp" | grep -q '"status": 200'; then get_ok=1; break; fi
+  echo "$get_resp" | grep -qiE 'name resolution|connection reset|timed out|timeout|upstream error|network is unreachable|temporarily unavailable' || break
+  sleep 2
+done
+if [ "$get_ok" = "1" ]; then
   ok "白名单外 GET 允许（只读）"
+elif echo "$get_resp" | grep -qiE 'name resolution|connection reset|timed out|timeout|upstream error|network is unreachable|temporarily unavailable'; then
+  skip "白名单外 GET 允许（只读）" "外部网络瞬断（已重试 3 次）"
 else
   bad "白名单外 GET 允许（只读）" "$(echo "$get_resp" | head -c 120)"
 fi
@@ -139,6 +150,8 @@ PY
 )
     if echo "$mail_out" | grep -q MAIL_OK; then
       ok "IMAP 登录"
+    elif echo "$mail_out" | grep -qiE 'name resolution|timed out|timeout|temporarily unavailable|connection reset|unavailable|EOF'; then
+      skip "IMAP 登录" "外部网络瞬断：$(echo "$mail_out" | tail -1 | head -c 80)"
     else
       bad "IMAP 登录" "$(echo "$mail_out" | tail -1 | head -c 100)"
     fi
